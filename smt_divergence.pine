@@ -4,12 +4,18 @@
 // When one asset takes out its previous swing high (or low) and the other does not, it draws a
 // line between the two swings and labels it "SMT". The divergences always come from the SMT
 // timeframe you set, whatever timeframe you are viewing the chart on.
-indicator("SMT Divergence (MTF)", shorttitle = "SMT", overlay = true, max_lines_count = 500, max_labels_count = 500)
+// Manipulation hunt boxes shade the candle that sweeps the last swing high / low and closes back
+// inside it (the rejection), with a pointer label on the wick.
+indicator("SMT Divergence (MTF)", shorttitle = "SMT", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
 
 // ───────────────────────────── Inputs ─────────────────────────────
 const string M_EITHER = "Either asset sweeps, the other fails"
 const string M_CHART  = "Chart asset sweeps, compare asset fails"
 const string M_COMP   = "Compare asset sweeps, chart asset fails"
+const string H_SMT    = "Sweep + rejection, compare asset fails (SMT)"
+const string H_ALL    = "Any sweep + rejection"
+const string Z_BEYOND = "Wick beyond the swept level"
+const string Z_WICK   = "Whole rejection wick"
 
 string compSym  = input.symbol("OANDA:XAGUSD", "Compare with", group = "Market",
      tooltip = "The asset to compare against for SMT. On a gold chart pick silver (e.g. OANDA:XAGUSD); on a silver chart pick gold (e.g. OANDA:XAUUSD). Any symbol works: indices, FX pairs, crypto.")
@@ -32,6 +38,17 @@ string lblTxt    = input.string("SMT", "Label text", group = "Display")
 bool   lblTf     = input.bool(true, "Show SMT timeframe in label", group = "Display")
 string lblSize   = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = "Display")
 
+bool   showHunt   = input.bool(true, "Show manipulation hunt boxes", group = "Manipulation hunt",
+     tooltip = "Shades the candle that sweeps the previous swing high / low and closes back inside it (the rejection), and points at it. Uses SMT-timeframe candles.")
+string huntFilter = input.string(H_SMT, "Hunt box on", options = [H_SMT, H_ALL], group = "Manipulation hunt",
+     tooltip = "SMT: only when the compare asset does NOT take its matching swing on the same candle. Any: every sweep that closes back inside the level.")
+string huntZone   = input.string(Z_BEYOND, "Box covers", options = [Z_BEYOND, Z_WICK], group = "Manipulation hunt",
+     tooltip = "Wick beyond the swept level: from the swept swing to the wick tip. Whole rejection wick: from the candle body to the wick tip.")
+int    huntExt    = input.int(3, "Extend box right (SMT bars)", minval = 0, maxval = 200, group = "Manipulation hunt")
+color  colHuntH   = input.color(color.new(color.red, 80), "Bearish hunt", inline = "hc", group = "Manipulation hunt")
+color  colHuntL   = input.color(color.new(color.green, 80), "Bullish hunt", inline = "hc", group = "Manipulation hunt")
+string huntTxt    = input.string("Hunt", "Pointer text", group = "Manipulation hunt")
+
 // ───────────────────────────── Setup ─────────────────────────────
 string tf       = tfIn == "" ? timeframe.period : tfIn
 bool   useLower = timeframe.in_seconds(tf) < timeframe.in_seconds(timeframe.period)
@@ -44,9 +61,12 @@ tfName(string t) =>
     s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(s / 60, "#") + "m" : s < 86400 ? str.tostring(s / 3600, "#") + "h" : t
 
 string labelText = lblTf ? lblTxt + " " + tfName(tf) : lblTxt
+int    tfMs      = timeframe.in_seconds(tf) * 1000
 
 // Closed SMT-timeframe bars of both assets, aligned by bar time.
 var array<int>   bT = array.new<int>()
+var array<float> mO = array.new<float>()   // chart asset opens
+var array<float> mC = array.new<float>()   // chart asset closes
 var array<float> mH = array.new<float>()   // chart asset highs
 var array<float> mL = array.new<float>()   // chart asset lows
 var array<float> cH = array.new<float>()   // compare asset highs
@@ -63,9 +83,13 @@ var int   lSeq  = na
 var int   lTime = na
 var float lMain = na
 var float lComp = na
+var bool  hHunted = false   // a hunt box was already drawn on the current swing high
+var bool  lHunted = false   // ... on the current swing low
 
 // ─────────────── Collect newly closed SMT-timeframe bars ───────────────
 array<int>   nT  = array.new<int>()
+array<float> nMO = array.new<float>()
+array<float> nMC = array.new<float>()
 array<float> nMH = array.new<float>()
 array<float> nML = array.new<float>()
 array<float> nCH = array.new<float>()
@@ -73,7 +97,7 @@ array<float> nCL = array.new<float>()
 
 if useLower
     // SMT timeframe is lower than the chart: read every intrabar of this chart bar.
-    [mt, mh, ml] = request.security_lower_tf(syminfo.tickerid, tf, [time, high, low])
+    [mt, mo, mh, ml, mc] = request.security_lower_tf(syminfo.tickerid, tf, [time, open, high, low, close])
     [ct, ch, cl] = request.security_lower_tf(compSym, tf, [time, high, low], ignore_invalid_symbol = true)
     if barstate.isconfirmed and mt.size() > 0 and ct.size() > 0
         int j  = 0
@@ -84,6 +108,8 @@ if useLower
                 j += 1
             if j < cn and ct.get(j) == t
                 nT.push(t)
+                nMO.push(mo.get(i))
+                nMC.push(mc.get(i))
                 nMH.push(mh.get(i))
                 nML.push(ml.get(i))
                 nCH.push(ch.get(j))
@@ -91,10 +117,12 @@ if useLower
 else
     // SMT timeframe is the same as or higher than the chart: take each SMT bar once it has closed
     // ([1] with lookahead_on gives the last closed bar only, so nothing repaints).
-    [pt, ph, pl] = request.security(syminfo.tickerid, tf, [time[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
+    [pt, po, ph, pl, pc] = request.security(syminfo.tickerid, tf, [time[1], open[1], high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
     [qt, qh, ql] = request.security(compSym, tf, [time[1], high[1], low[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
     if timeframe.change(tf) and not na(ph) and not na(qh) and pt == qt
         nT.push(pt)
+        nMO.push(po)
+        nMC.push(pc)
         nMH.push(ph)
         nML.push(pl)
         nCH.push(qh)
@@ -104,18 +132,50 @@ else
 int newCount = nT.size()
 if newCount > 0
     for k = 0 to newCount - 1
-        bT.push(nT.get(k))
-        mH.push(nMH.get(k))
-        mL.push(nML.get(k))
+        int   bTime = nT.get(k)
+        float bO    = nMO.get(k)
+        float bH    = nMH.get(k)
+        float bL    = nML.get(k)
+        float bC    = nMC.get(k)
+        bT.push(bTime)
+        mO.push(bO)
+        mC.push(bC)
+        mH.push(bH)
+        mL.push(bL)
         cH.push(nCH.get(k))
         cL.push(nCL.get(k))
         seq += 1
         if bT.size() > MAX_KEEP
             bT.shift()
+            mO.shift()
+            mC.shift()
             mH.shift()
             mL.shift()
             cH.shift()
             cL.shift()
+
+        // ── Manipulation hunt: this candle sweeps the last swing and closes back inside it ──
+        if showHunt and not na(hMain) and not hHunted and bH > hMain and bC < hMain
+            bool compFailed = nCH.get(k) <= hComp
+            if huntFilter == H_ALL or compFailed
+                float bot = huntZone == Z_WICK ? math.max(bO, bC) : hMain
+                box.new(left = bTime, top = bH, right = bTime + tfMs * (1 + huntExt), bottom = bot, xloc = xloc.bar_time,
+                     bgcolor = colHuntH, border_color = color.new(colHuntH, 0), border_width = 1)
+                label.new(x = bTime, y = bH, text = huntTxt, xloc = xloc.bar_time, yloc = yloc.price, color = color.new(colHuntH, 0),
+                     style = label.style_label_down, textcolor = color.white, size = lblSz)
+                alert("Bearish manipulation hunt: " + syminfo.ticker + " swept " + str.tostring(hMain, format.mintick) + " and rejected", alert.freq_once_per_bar)
+                hHunted := true
+
+        if showHunt and not na(lMain) and not lHunted and bL < lMain and bC > lMain
+            bool compFailed = nCL.get(k) >= lComp
+            if huntFilter == H_ALL or compFailed
+                float top = huntZone == Z_WICK ? math.min(bO, bC) : lMain
+                box.new(left = bTime, top = top, right = bTime + tfMs * (1 + huntExt), bottom = bL, xloc = xloc.bar_time,
+                     bgcolor = colHuntL, border_color = color.new(colHuntL, 0), border_width = 1)
+                label.new(x = bTime, y = bL, text = huntTxt, xloc = xloc.bar_time, yloc = yloc.price, color = color.new(colHuntL, 0),
+                     style = label.style_label_up, textcolor = color.white, size = lblSz)
+                alert("Bullish manipulation hunt: " + syminfo.ticker + " swept " + str.tostring(lMain, format.mintick) + " and rejected", alert.freq_once_per_bar)
+                lHunted := true
 
         int n = bT.size()
         int c = n - 1 - swingLen          // candidate swing bar: swingLen bars on each side are now known
@@ -152,6 +212,7 @@ if newCount > 0
                 hTime := cTime
                 hMain := pH
                 hComp := wH
+                hHunted := false
 
             if isPL
                 if showLows and not na(lSeq) and cSeq - lSeq <= maxGap
@@ -166,3 +227,4 @@ if newCount > 0
                 lTime := cTime
                 lMain := pL
                 lComp := wL
+                lHunted := false

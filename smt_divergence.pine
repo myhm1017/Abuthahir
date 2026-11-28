@@ -1,0 +1,168 @@
+//@version=6
+// SMT Divergence (multi-timeframe)
+// Finds swing highs / lows on a timeframe you choose and compares them with a second asset.
+// When one asset takes out its previous swing high (or low) and the other does not, it draws a
+// line between the two swings and labels it "SMT". The divergences always come from the SMT
+// timeframe you set, whatever timeframe you are viewing the chart on.
+indicator("SMT Divergence (MTF)", shorttitle = "SMT", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ───────────────────────────── Inputs ─────────────────────────────
+const string M_EITHER = "Either asset sweeps, the other fails"
+const string M_CHART  = "Chart asset sweeps, compare asset fails"
+const string M_COMP   = "Compare asset sweeps, chart asset fails"
+
+string compSym  = input.symbol("OANDA:XAGUSD", "Compare with", group = "Market",
+     tooltip = "The asset to compare against for SMT. On a gold chart pick silver (e.g. OANDA:XAGUSD); on a silver chart pick gold (e.g. OANDA:XAUUSD). Any symbol works: indices, FX pairs, crypto.")
+string tfIn     = input.timeframe("5", "SMT timeframe", group = "Market",
+     tooltip = "Swings and divergences are always calculated on this timeframe, whatever timeframe you view the chart on. Leave empty to follow the chart's own timeframe.")
+
+int    swingLen = input.int(3, "Swing strength (bars each side)", minval = 1, maxval = 20, group = "Swings",
+     tooltip = "A swing high needs this many lower highs on each side (a swing low, this many higher lows), counted in SMT-timeframe bars.")
+int    maxGap   = input.int(60, "Max bars between the two swings", minval = 2, group = "Swings",
+     tooltip = "Two swings further apart than this many SMT-timeframe bars are not compared.")
+string mode     = input.string(M_EITHER, "Flag SMT when", options = [M_EITHER, M_CHART, M_COMP], group = "Swings")
+
+bool   showHighs = input.bool(true, "Swing-high SMT (bearish)", inline = "h", group = "Display")
+color  colHigh   = input.color(color.red, "", inline = "h", group = "Display")
+bool   showLows  = input.bool(true, "Swing-low SMT (bullish)", inline = "l", group = "Display")
+color  colLow    = input.color(color.green, "", inline = "l", group = "Display")
+int    lineW     = input.int(2, "Line width", minval = 1, maxval = 5, group = "Display")
+string lineSt    = input.string("Solid", "Line style", options = ["Solid", "Dashed", "Dotted"], group = "Display")
+string lblTxt    = input.string("SMT", "Label text", group = "Display")
+bool   lblTf     = input.bool(true, "Show SMT timeframe in label", group = "Display")
+string lblSize   = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = "Display")
+
+// ───────────────────────────── Setup ─────────────────────────────
+string tf       = tfIn == "" ? timeframe.period : tfIn
+bool   useLower = timeframe.in_seconds(tf) < timeframe.in_seconds(timeframe.period)
+
+lineStyle = lineSt == "Dashed" ? line.style_dashed : lineSt == "Dotted" ? line.style_dotted : line.style_solid
+lblSz     = lblSize == "Tiny" ? size.tiny : lblSize == "Normal" ? size.normal : size.small
+
+tfName(string t) =>
+    int s = timeframe.in_seconds(t)
+    s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(s / 60, "#") + "m" : s < 86400 ? str.tostring(s / 3600, "#") + "h" : t
+
+string labelText = lblTf ? lblTxt + " " + tfName(tf) : lblTxt
+
+// Closed SMT-timeframe bars of both assets, aligned by bar time.
+var array<int>   bT = array.new<int>()
+var array<float> mH = array.new<float>()   // chart asset highs
+var array<float> mL = array.new<float>()   // chart asset lows
+var array<float> cH = array.new<float>()   // compare asset highs
+var array<float> cL = array.new<float>()   // compare asset lows
+var int seq = 0                            // SMT-timeframe bars processed so far
+const int MAX_KEEP = 3000
+
+// Last confirmed swing high / low: sequence number, time, chart-asset price, compare-asset price.
+var int   hSeq  = na
+var int   hTime = na
+var float hMain = na
+var float hComp = na
+var int   lSeq  = na
+var int   lTime = na
+var float lMain = na
+var float lComp = na
+
+// ─────────────── Collect newly closed SMT-timeframe bars ───────────────
+array<int>   nT  = array.new<int>()
+array<float> nMH = array.new<float>()
+array<float> nML = array.new<float>()
+array<float> nCH = array.new<float>()
+array<float> nCL = array.new<float>()
+
+if useLower
+    // SMT timeframe is lower than the chart: read every intrabar of this chart bar.
+    [mt, mh, ml] = request.security_lower_tf(syminfo.tickerid, tf, [time, high, low])
+    [ct, ch, cl] = request.security_lower_tf(compSym, tf, [time, high, low], ignore_invalid_symbol = true)
+    if barstate.isconfirmed and mt.size() > 0 and ct.size() > 0
+        int j  = 0
+        int cn = ct.size()
+        for i = 0 to mt.size() - 1
+            int t = mt.get(i)
+            while j < cn and ct.get(j) < t
+                j += 1
+            if j < cn and ct.get(j) == t
+                nT.push(t)
+                nMH.push(mh.get(i))
+                nML.push(ml.get(i))
+                nCH.push(ch.get(j))
+                nCL.push(cl.get(j))
+else
+    // SMT timeframe is the same as or higher than the chart: take each SMT bar once it has closed
+    // ([1] with lookahead_on gives the last closed bar only, so nothing repaints).
+    [pt, ph, pl] = request.security(syminfo.tickerid, tf, [time[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
+    [qt, qh, ql] = request.security(compSym, tf, [time[1], high[1], low[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    if timeframe.change(tf) and not na(ph) and not na(qh) and pt == qt
+        nT.push(pt)
+        nMH.push(ph)
+        nML.push(pl)
+        nCH.push(qh)
+        nCL.push(ql)
+
+// ─────────────── Detect swings and SMT divergences ───────────────
+int newCount = nT.size()
+if newCount > 0
+    for k = 0 to newCount - 1
+        bT.push(nT.get(k))
+        mH.push(nMH.get(k))
+        mL.push(nML.get(k))
+        cH.push(nCH.get(k))
+        cL.push(nCL.get(k))
+        seq += 1
+        if bT.size() > MAX_KEEP
+            bT.shift()
+            mH.shift()
+            mL.shift()
+            cH.shift()
+            cL.shift()
+
+        int n = bT.size()
+        int c = n - 1 - swingLen          // candidate swing bar: swingLen bars on each side are now known
+        if c - swingLen >= 0
+            float pH = mH.get(c)
+            float pL = mL.get(c)
+            float wH = cH.get(c)          // compare asset's high across the swing window
+            float wL = cL.get(c)          // compare asset's low across the swing window
+            bool isPH = true
+            bool isPL = true
+            for o = c - swingLen to c + swingLen
+                if o != c
+                    float h = mH.get(o)
+                    float l = mL.get(o)
+                    if (o < c and h >= pH) or (o > c and h > pH)
+                        isPH := false
+                    if (o < c and l <= pL) or (o > c and l < pL)
+                        isPL := false
+                    wH := math.max(wH, cH.get(o))
+                    wL := math.min(wL, cL.get(o))
+            int cSeq  = seq - 1 - swingLen
+            int cTime = bT.get(c)
+
+            if isPH
+                if showHighs and not na(hSeq) and cSeq - hSeq <= maxGap
+                    bool chartSweeps = pH > hMain and wH <= hComp
+                    bool compSweeps  = wH > hComp and pH <= hMain
+                    bool hit = mode == M_CHART ? chartSweeps : mode == M_COMP ? compSweeps : (chartSweeps or compSweeps)
+                    if hit
+                        line.new(x1 = hTime, y1 = hMain, x2 = cTime, y2 = pH, xloc = xloc.bar_time, color = colHigh, style = lineStyle, width = lineW)
+                        label.new(x = cTime, y = pH, text = labelText, xloc = xloc.bar_time, yloc = yloc.price, color = color.new(colHigh, 100), style = label.style_label_down, textcolor = colHigh, size = lblSz)
+                        alert("Bearish " + labelText + ": " + syminfo.ticker + " vs " + compSym, alert.freq_once_per_bar)
+                hSeq  := cSeq
+                hTime := cTime
+                hMain := pH
+                hComp := wH
+
+            if isPL
+                if showLows and not na(lSeq) and cSeq - lSeq <= maxGap
+                    bool chartSweeps = pL < lMain and wL >= lComp
+                    bool compSweeps  = wL < lComp and pL >= lMain
+                    bool hit = mode == M_CHART ? chartSweeps : mode == M_COMP ? compSweeps : (chartSweeps or compSweeps)
+                    if hit
+                        line.new(x1 = lTime, y1 = lMain, x2 = cTime, y2 = pL, xloc = xloc.bar_time, color = colLow, style = lineStyle, width = lineW)
+                        label.new(x = cTime, y = pL, text = labelText, xloc = xloc.bar_time, yloc = yloc.price, color = color.new(colLow, 100), style = label.style_label_up, textcolor = colLow, size = lblSz)
+                        alert("Bullish " + labelText + ": " + syminfo.ticker + " vs " + compSym, alert.freq_once_per_bar)
+                lSeq  := cSeq
+                lTime := cTime
+                lMain := pL
+                lComp := wL

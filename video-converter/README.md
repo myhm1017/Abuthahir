@@ -4,6 +4,8 @@ A good-looking, easy-to-use video converter that runs **entirely on your own com
 It converts any format to any format, compresses videos to save space, and lets you
 **trim, crop, resize, rotate, flip, speed up or slow down** clips before converting.
 
+![VidForge screenshot](screenshot.png)
+
 ![formats](https://img.shields.io/badge/formats-20%2B-7c5cff) ![codecs](https://img.shields.io/badge/H.265%20%7C%20AV1%20%7C%20VP9%20%7C%20H.264-22d3ee)
 
 ## Features

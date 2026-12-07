@@ -43,6 +43,12 @@ def in_killzone(t):
     return any(a <= hm < b for a, b in KILLZONES)
 
 
+def market_open(t):
+    """Spot gold hours (ET): closed Friday 17:00 -> Sunday 18:00."""
+    d, h = t.dayofweek, t.hour
+    return not (d == 5 or (d == 6 and h < 18) or (d == 4 and h >= 17))
+
+
 def to_4h(m5):
     return m5.resample("4h", offset="2h").agg(
         {"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
@@ -134,7 +140,10 @@ def run(df, start=None, end=None, lookback=6, retrace=0.5, expiry=6, buffer=0.10
     for k in range(1, len(h4)):
         c_t, p = h4.index[k], h4.iloc[k - 1]
         if h4.index[k] - h4.index[k - 1] != pd.Timedelta(hours=4):
-            continue                              # weekend / gap: previous candle not adjacent
+            continue                              # gap: previous candle not adjacent
+        if not (market_open(c_t) and market_open(h4.index[k - 1])
+                and market_open(c_t + pd.Timedelta(hours=3, minutes=59))):
+            continue                              # weekend
         day = str(c_t.date())
         if (start and day < start) or (end and day > end):
             continue

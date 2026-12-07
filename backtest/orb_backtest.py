@@ -132,6 +132,8 @@ def run(df, start, end, eod="16:00", last_entry=None, cost=0.30):
     for day, g5 in m5.groupby(m5.index.date):
         if (start and str(day) < start) or (end and str(day) > end):
             continue
+        if pd.Timestamp(day).dayofweek >= 5:
+            continue  # spot gold is closed at weekends
         d0 = pd.Timestamp(day).tz_localize(ET)
         orng = g5[(g5.index >= d0 + pd.Timedelta("9h30min")) & (g5.index < d0 + pd.Timedelta("9h45min"))]
         if len(orng) < 3:

@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.vidforge.app.media.CompressionMode
@@ -43,6 +44,18 @@ enum class QuickAction { COMPRESS, CONVERT, TRIM, CROP, RESIZE, ROTATE, SPEED, E
 
 enum class Screen { HOME, EDITOR }
 
+/**
+ * The preview only needs a few seconds ahead of the playhead. ExoPlayer's default keeps up to 50 s
+ * (about 137 MB of a 4K phone video) in the app's memory, even while paused.
+ */
+internal fun previewLoadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
+    .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
+    .setTargetBufferBytes(PREVIEW_BUFFER_BYTES)
+    .setPrioritizeTimeOverSizeThresholds(false)
+    .build()
+
+internal const val PREVIEW_BUFFER_BYTES = 24 * 1024 * 1024
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", 0)
 
@@ -65,7 +78,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val exportState = ExportManager.state
 
     val player: ExoPlayer by lazy {
-        ExoPlayer.Builder(app).build().apply {
+        ExoPlayer.Builder(app).setLoadControl(previewLoadControl()).build().apply {
             setSeekParameters(SeekParameters.CLOSEST_SYNC)
             addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) { this@AppViewModel.isPlaying = playing }
@@ -208,7 +221,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val stem = info.name.substringBeforeLast('.').take(60).replace(Regex("[\\\\/:*?\"<>|]"), "_")
         val stamp = SimpleDateFormat("HHmmss", Locale.US).format(Date())
         val name = "${stem}_vf$stamp.${s.format.ext}"
-        player.pause()
+        // Free the preview's buffered media: the export reads the file with its own player, and two
+        // full buffers of a high-bitrate phone video don't fit in the app's memory together.
+        player.stop()
         showExportSheet = false
         ExportManager.start(getApplication(), ExportRequest(info, edit, s, plan, name))
     }
@@ -241,6 +256,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissExport() {
         ExportManager.dismiss()
+        if (media != null && player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+            player.seekTo(edit.startMs)
+        }
         refreshRecent()
     }
 

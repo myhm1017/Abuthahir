@@ -89,12 +89,15 @@ class ExportFlowTest {
             val started: Intent? = shadowOf(rule.activity.application).nextStartedService
             assertNotNull("export service was not started", started)
             assertTrue(ExportManager.state.value is ExportState.Running)
+            assertTrue("preview buffer must be released during export", vm.player.playbackState == androidx.media3.common.Player.STATE_IDLE)
             val service = Robolectric.buildService(ExportService::class.java, started).create()
             service.startCommand(0, 1)
             idle(4_000)
             println("FINAL STATE: ${ExportManager.state.value}")
             rule.waitForIdle()
             assertTrue("background thread crashed: $background", background.isEmpty())
+            rule.runOnUiThread { vm.dismissExport() }
+            assertTrue("preview reloads after export", vm.player.playbackState != androidx.media3.common.Player.STATE_IDLE)
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(prev)
         }

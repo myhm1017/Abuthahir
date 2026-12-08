@@ -16,6 +16,7 @@
 
     <application
         android:name=".VidForgeApp"
+        android:largeHeap="true"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

@@ -346,7 +346,9 @@ class ExportService : Service() {
             createChannel()
             val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            ServiceCompat.startForeground(this, NOTIF_ID, notification(name, 0, true), type)
+            // Called directly: ServiceCompat (androidx.core 1.17) masks the type to the Android 14 set,
+            // which turns mediaProcessing into "none" and Android 15+ rejects that.
+            startForeground(NOTIF_ID, notification(name, 0, true), type)
             foreground = true
         } catch (t: Throwable) {
             foreground = false

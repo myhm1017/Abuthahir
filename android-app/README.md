@@ -10,7 +10,7 @@ Light theme follows the system setting: [home](docs/screenshots/2_home_light.png
 
 ## Install
 
-1. Copy `release/VidForge-1.0.1.apk` to your phone (USB, cable, Nearby Share, etc.).
+1. Copy `release/VidForge-1.0.2.apk` to your phone (USB, cable, Nearby Share, etc.).
 2. Tap it and allow **Install unknown apps** for your file manager when Android asks.
 3. Open **VidForge**. It needs Android 10 or newer.
 

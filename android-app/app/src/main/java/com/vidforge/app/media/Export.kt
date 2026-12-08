@@ -44,6 +44,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.vidforge.app.CrashLog
 import com.vidforge.app.MainActivity
 import com.vidforge.app.R
 import kotlinx.coroutines.CancellationException
@@ -98,7 +99,16 @@ object ExportManager {
         if (_state.value is ExportState.Running) return
         pending = request
         _state.value = ExportState.Running(request.outputName, 0f, null, "Preparing")
-        context.startForegroundService(Intent(context, ExportService::class.java))
+        // A plain start is allowed because the user just tapped a button in the visible app. The
+        // service then promotes itself to the foreground. Unlike startForegroundService(), a
+        // refused promotion can't make Android kill the app; the export just carries on.
+        try {
+            context.startService(Intent(context, ExportService::class.java))
+        } catch (t: Throwable) {
+            pending = null
+            CrashLog.record(context, "Starting export service", t)
+            _state.value = ExportState.Failed("Couldn't start the export (${t.javaClass.simpleName}). Please try again.")
+        }
     }
 
     fun cancel() { cancelHook?.invoke() }
@@ -310,7 +320,8 @@ class ExportService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var lastNotify = 0L
+    @Volatile private var lastNotify = 0L
+    @Volatile private var foreground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -319,17 +330,36 @@ class ExportService : Service() {
             job?.cancel()
             return START_NOT_STICKY
         }
-        val req = ExportManager.pending
-        if (req == null) { stopSelf(); return START_NOT_STICKY }
-        createChannel()
-        val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        ServiceCompat.startForeground(this, NOTIF_ID, notification(req.outputName, 0, true), type)
         if (job?.isActive == true) return START_NOT_STICKY
-        acquireWakeLock()
+        val req = ExportManager.pending
+        if (req == null) { stopSelf(startId); return START_NOT_STICKY }
+        goForeground(req.outputName)
+        runCatching { acquireWakeLock() }
         job = scope.launch { runExport(req) }
         ExportManager.cancelHook = { job?.cancel() }
         return START_NOT_STICKY
+    }
+
+    /** Shows the progress notification. If the system refuses (OEM limits, quotas), export anyway. */
+    private fun goForeground(name: String) {
+        try {
+            createChannel()
+            val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            ServiceCompat.startForeground(this, NOTIF_ID, notification(name, 0, true), type)
+            foreground = true
+        } catch (t: Throwable) {
+            foreground = false
+            CrashLog.record(this, "Promoting export to foreground (export continued)", t)
+        }
+    }
+
+    /** Android 15+: media processing may run 6 h per day. Stop cleanly instead of being killed. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        ExportManager.set(ExportState.Failed("Android paused long exports for today. Try again later or export a shorter clip."))
+        job?.cancel()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private suspend fun runExport(req: ExportRequest) {
@@ -341,10 +371,12 @@ class ExportService : Service() {
             val eta = if (p > 0.03f) ((el / p) - el).toLong().coerceAtLeast(0) else null
             ExportManager.set(ExportState.Running(req.outputName, p.coerceIn(0f, 1f), eta, "Exporting"))
             val now = SystemClock.elapsedRealtime()
-            if (now - lastNotify > 1000) {
+            if (foreground && now - lastNotify > 1000) {
                 lastNotify = now
-                getSystemService(NotificationManager::class.java)
-                    .notify(NOTIF_ID, notification(req.outputName, (p * 100).toInt(), false))
+                runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIF_ID, notification(req.outputName, (p * 100).toInt(), false))
+                }
             }
         }
         try {
@@ -369,13 +401,15 @@ class ExportService : Service() {
         } catch (c: CancellationException) {
             ExportManager.set(ExportState.Cancelled)
         } catch (t: Throwable) {
-            ExportManager.set(ExportState.Failed(t.message ?: "Export failed"))
+            CrashLog.record(this, "Export failed", t)
+            ExportManager.set(ExportState.Failed(t.message ?: "Export failed (${t.javaClass.simpleName})"))
         } finally {
             tmp.delete()
             ExportManager.cancelHook = null
             ExportManager.pending = null
             releaseWakeLock()
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            foreground = false
             stopSelf()
         }
     }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.vidforge.app"
         minSdk = 29          // Android 10+: scoped storage, no storage permission needed
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     buildTypes {
@@ -46,6 +46,8 @@ android {
             it.systemProperty("roborazzi.test.record", "true")
             it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             it.maxHeapSize = "3g"
+            it.systemProperty("vf.sample", System.getenv("VF_SAMPLE") ?: "")
+            it.testLogging.showStandardStreams = true
         }
     }
 }

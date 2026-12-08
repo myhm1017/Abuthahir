@@ -10,7 +10,7 @@ Light theme follows the system setting: [home](docs/screenshots/2_home_light.png
 
 ## Install
 
-1. Copy `release/VidForge-1.0.0.apk` to your phone (USB, cable, Nearby Share, etc.).
+1. Copy `release/VidForge-1.0.1.apk` to your phone (USB, cable, Nearby Share, etc.).
 2. Tap it and allow **Install unknown apps** for your file manager when Android asks.
 3. Open **VidForge**. It needs Android 10 or newer.
 
@@ -41,6 +41,7 @@ Output is saved to `Movies/VidForge`, `Music/VidForge` or `Pictures/VidForge`, w
 - **No storage permission.** You choose each file with the system picker, and the app only sees that file.
 - **No backups.** `allowBackup="false"` and backup or device-transfer rules exclude everything.
 - No analytics, ads, accounts or tracking. The only permissions are the foreground service (for background export) and the wake lock (so the phone doesn't sleep mid-export).
+- **Crash reports stay on the phone.** If the app ever closes unexpectedly, the details are saved in its private storage and shown on the next launch with a **Copy details** button, so you can choose to send them. Nothing is uploaded.
 
 ## Build from source
 

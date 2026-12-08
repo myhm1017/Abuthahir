@@ -28,7 +28,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -40,12 +47,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -163,6 +176,7 @@ fun App(vm: AppViewModel) {
                 vm.dismissExport()
             }
         }
+        CrashReportDialog()
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(16.dp))
     }
 }
@@ -229,4 +243,35 @@ private fun KeepScreenOn(on: Boolean) {
         view.keepScreenOn = on
         onDispose { view.keepScreenOn = false }
     }
+}
+
+/** Shown once after a crash: the details stay on the phone unless the user copies them. */
+@Composable
+private fun CrashReportDialog() {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var report by remember { mutableStateOf(CrashLog.pending(context)) }
+    val text = report ?: return
+    val close = { CrashLog.clear(context); report = null }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("VidForge closed unexpectedly") },
+        text = {
+            androidx.compose.foundation.layout.Column {
+                Text("Sorry about that. If you report it, copy these details. They're saved only on this phone.")
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(6.dp))
+                SelectionContainer {
+                    Text(
+                        text,
+                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(text)); close() }) { Text("Copy details") }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Dismiss") } },
+    )
 }

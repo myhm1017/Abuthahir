@@ -120,7 +120,7 @@ object Saver {
             val volume = info.volume ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
             val col = folder?.let { mediaCollectionFor(mime, it, volume) }
             when {
-                folder == null -> appDestination(mime, "The gallery doesn't share which folder this video is in. To save next to the original, open it with Select video or Add from Files, or choose a folder.")
+                folder == null -> appDestination(mime, "Android didn't say which folder this video is in (the gallery picker never does). To save next to the original, open it with Select video or Add from Files, or choose a folder.")
                 col == null -> appDestination(mime, "Android doesn't allow ${typeWord(mime).lowercase()} files in ${folder.substringBefore('/')}, so it went here.")
                 else -> {
                     val label = if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) folder else "SD card/$folder"

@@ -157,7 +157,7 @@ class ScreenshotTest {
     fun batch() = shot("10_batch") {
         val s = Settings(format = OutputFormat.MP4, codec = VideoCodec.HEVC)
         val dests = batchItems.map {
-            if (it.info.folder == null) Destination("Movies/VidForge", "app", note = "The gallery doesn't share which folder this video is in. To save next to the original, open it with Select video or Add from Files, or choose a folder.")
+            if (it.info.folder == null) Destination("Movies/VidForge", "app", note = "Android didn't say which folder this video is in (the gallery picker never does). To save next to the original, open it with Select video or Add from Files, or choose a folder.")
             else Destination(it.info.folder!!, "m:" + it.info.folder, besideOriginal = true)
         }
         BatchScreen(
@@ -186,7 +186,7 @@ class ScreenshotTest {
                     FileResult("VID_20261208_101532.mp4", "VID_20261208_101532 (2).mp4", "DCIM/Camera", Uri.parse("content://m/2"), "video/mp4", 100_000_000, 17_500_000),
                     FileResult("Screen_Recording.mp4", "Screen_Recording (1).mp4", "Movies/Screen recordings", Uri.parse("content://m/3"), "video/mp4", 188_000_000, 22_000_000),
                     FileResult("WhatsApp Video 2026-12-01.mp4", "WhatsApp Video 2026-12-01.mp4", "Movies/VidForge", Uri.parse("content://m/4"), "video/mp4", 25_000_000, 9_100_000,
-                        note = "The gallery doesn't share which folder this video is in, so it went here."),
+                        note = "Android didn't say which folder this video is in, so it went here."),
                     FileResult("broken.avi", null, null, null, "video/mp4", 3_000_000, 0, error = "This phone can't decode this video's format."),
                 ),
                 elapsedMs = 412_000,

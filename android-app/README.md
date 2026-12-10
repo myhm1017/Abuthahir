@@ -55,7 +55,7 @@ Saving next to the original works for files opened with **Select video** on the 
 - **No internet permission.** The app cannot reach the network at all; the permission is stripped from the manifest at build time.
 - **No storage permission.** You choose each file with the system picker, and the app only sees those files. A chosen save folder is accessed only through the permission you grant in the folder picker.
 - **No backups.** `allowBackup="false"` and backup or device-transfer rules exclude everything.
-- No analytics, ads, accounts or tracking. The only permissions are the foreground service (for background export) and the wake lock (so the phone doesn't sleep mid-export).
+- No analytics, ads, accounts or tracking. The only permissions are the foreground service (for background export), the wake lock (so the phone doesn't sleep mid-export) and, on Android 13+, notifications (asked once at the first export so the progress and Cancel notification can show; exports work without it).
 - **Crash reports stay on the phone.** If the app ever closes unexpectedly, the details are saved in its private storage and shown on the next launch with a **Copy details** button, so you can choose to send them. Nothing is uploaded.
 
 ## Build from source

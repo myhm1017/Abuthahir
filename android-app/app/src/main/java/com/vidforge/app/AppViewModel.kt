@@ -1,6 +1,8 @@
 package com.vidforge.app
 
 import android.app.Application
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ enum class Screen { HOME, EDITOR, BATCH }
  * The preview only needs a few seconds ahead of the playhead. ExoPlayer's default keeps up to 50 s
  * (about 137 MB of a 4K phone video) in the app's memory, even while paused.
  */
+@OptIn(markerClass = [UnstableApi::class])
 internal fun previewLoadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
     .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
     .setTargetBufferBytes(PREVIEW_BUFFER_BYTES)
@@ -57,6 +60,7 @@ internal fun previewLoadControl(): DefaultLoadControl = DefaultLoadControl.Build
 
 internal const val PREVIEW_BUFFER_BYTES = 24 * 1024 * 1024
 
+@OptIn(markerClass = [UnstableApi::class])
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", 0)
 

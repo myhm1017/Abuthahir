@@ -1,6 +1,8 @@
 package com.vidforge.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -125,6 +128,18 @@ fun App(vm: AppViewModel) {
     val pickManyFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.addToBatch(uris) }
     val pickManyMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris -> vm.addToBatch(uris) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> vm.onFolderPicked(tree) }
+    // Android 13+ hides the export progress notification (with its Cancel button) unless the user
+    // allows notifications. Ask once, when the first export starts; the export runs either way.
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val askNotifications = {
+        val prefs = context.getSharedPreferences("settings", 0)
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotifications", false) &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            prefs.edit().putBoolean("askedNotifications", true).apply()
+            runCatching { notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
     val chooseFolder = { runCatching { pickFolder.launch(null) }.onFailure { vm.message = "No folder picker on this phone" }; Unit }
 
     LaunchedEffect(vm.message) {
@@ -161,12 +176,13 @@ fun App(vm: AppViewModel) {
                     loadThumb = { Library.thumbnail(context, it) },
                     onBatch = { vm.openBatch() },
                 )
-                Screen.EDITOR -> EditorRoute(vm, chooseFolder)
+                Screen.EDITOR -> EditorRoute(vm, chooseFolder, askNotifications)
                 Screen.BATCH -> BatchRoute(
                     vm,
                     onAddFiles = { pickManyFiles.launch(arrayOf("video/*", "audio/*")) },
                     onAddFromGallery = { pickManyMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                     onChooseFolder = chooseFolder,
+                    beforeStart = askNotifications,
                 )
             }
         }
@@ -205,7 +221,7 @@ fun App(vm: AppViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditorRoute(vm: AppViewModel, onChooseFolder: () -> Unit) {
+private fun EditorRoute(vm: AppViewModel, onChooseFolder: () -> Unit, beforeStart: () -> Unit = {}) {
     val info = vm.media ?: return
     val player = vm.player
     val position = remember { mutableLongStateOf(0L) }
@@ -252,7 +268,7 @@ private fun EditorRoute(vm: AppViewModel, onChooseFolder: () -> Unit) {
                 plan = plan,
                 codecs = vm.codecs,
                 onSettings = { vm.updateSettings(it) },
-                onStart = { vm.startExport() },
+                onStart = { beforeStart(); vm.startExport() },
                 saveTarget = vm.saveTarget,
                 destination = vm.destinationFor(info, vm.settings.format),
                 plannedName = vm.plannedName(info, vm.settings.format),
@@ -264,7 +280,7 @@ private fun EditorRoute(vm: AppViewModel, onChooseFolder: () -> Unit) {
 }
 
 @Composable
-private fun BatchRoute(vm: AppViewModel, onAddFiles: () -> Unit, onAddFromGallery: () -> Unit, onChooseFolder: () -> Unit) {
+private fun BatchRoute(vm: AppViewModel, onAddFiles: () -> Unit, onAddFromGallery: () -> Unit, onChooseFolder: () -> Unit, beforeStart: () -> Unit = {}) {
     BackHandler { vm.closeBatch() }
     val items = vm.batch
     // Recomputed only when the list, settings or destination change.
@@ -290,7 +306,7 @@ private fun BatchRoute(vm: AppViewModel, onAddFiles: () -> Unit, onAddFromGaller
         onSettings = { vm.updateBatchSettings(it) },
         onTarget = { vm.chooseSaveTarget(it) },
         onChooseFolder = onChooseFolder,
-        onStart = { vm.startBatch() },
+        onStart = { beforeStart(); vm.startBatch() },
     )
 }
 

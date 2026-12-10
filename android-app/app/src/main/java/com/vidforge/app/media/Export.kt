@@ -13,6 +13,8 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -350,6 +352,7 @@ object GifExporter {
 }
 
 /** Foreground service that owns the running export so it keeps going in the background. */
+@OptIn(markerClass = [UnstableApi::class])
 class ExportService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
@@ -486,6 +489,8 @@ class ExportService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (!foreground || now - lastNotify < 1000) return
         lastNotify = now
+        // Android 13+: without the notification permission the update is dropped anyway.
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         runCatching {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIF_ID, notification(name, (p * 100).toInt(), false, index, total))

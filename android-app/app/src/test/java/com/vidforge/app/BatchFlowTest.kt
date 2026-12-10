@@ -76,7 +76,7 @@ class BatchFlowTest {
         assertEquals(listOf("holiday.mp4", "holiday (1).mp4", "talk.mp4"), names)
 
         rule.waitForIdle()
-        rule.onNodeWithText("Compress 3 files").performScrollTo().performClick()
+        rule.onNodeWithText("Compress 3 files").performClick()
         rule.waitForIdle()
         val started: Intent? = shadowOf(rule.activity.application).nextStartedService
         assertNotNull("export service was not started", started)

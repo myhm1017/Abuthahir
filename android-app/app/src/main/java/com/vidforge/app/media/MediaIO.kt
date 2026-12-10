@@ -21,7 +21,8 @@ import java.io.File
 object MediaProbe {
     suspend fun probe(context: Context, uri: Uri): MediaInfo = withContext(Dispatchers.IO) {
         val cr = context.contentResolver
-        var name = "video"
+        // file:// links (some file managers share these) have no name column: use the file name in the link.
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.takeIf { '.' in it } ?: "video"
         var size = 0L
         runCatching {
             cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->

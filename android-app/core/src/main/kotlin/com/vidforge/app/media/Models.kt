@@ -20,6 +20,10 @@ data class MediaInfo(
     val hasAudio: Boolean,
     val videoMime: String?,
     val audioMime: String?,
+    /** Folder of the original relative to its storage volume, e.g. "DCIM/Camera", when Android tells us. */
+    val folder: String? = null,
+    /** MediaStore volume of the original ("external_primary" or an SD card id), when known. */
+    val volume: String? = null,
 ) {
     val isAudioOnly get() = !hasVideo
     val aspect get() = if (height > 0) width.toFloat() / height else 16f / 9f

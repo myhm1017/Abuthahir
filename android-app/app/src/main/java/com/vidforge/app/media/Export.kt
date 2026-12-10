@@ -73,16 +73,45 @@ data class ExportRequest(
     val edit: EditState,
     val settings: ExportSettings,
     val plan: ExportPlan,
+    /** Planned name, shown while exporting. The saved name can differ if that one is taken. */
     val outputName: String,
+    val target: SaveTarget = SaveTarget.AppFolder,
 )
+
+/** Outcome of one file. */
+data class FileResult(
+    val source: String,
+    val name: String?,
+    val location: String?,
+    val uri: Uri?,
+    val mime: String,
+    val inBytes: Long,
+    val outBytes: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0,
+    val error: String? = null,
+    /** Set when the file went somewhere other than requested, with the reason. */
+    val note: String? = null,
+    val sourceUri: String = "",
+) {
+    val ok get() = error == null && uri != null
+}
 
 sealed interface ExportState {
     data object Idle : ExportState
-    data class Running(val name: String, val progress: Float, val etaSec: Long?, val stage: String) : ExportState
+    data class Running(
+        val name: String, val progress: Float, val etaSec: Long?, val stage: String,
+        val index: Int = 0, val total: Int = 1,
+    ) : ExportState
     data class Done(
         val uri: Uri, val name: String, val mime: String, val inBytes: Long, val outBytes: Long,
         val elapsedMs: Long, val width: Int, val height: Int, val durationMs: Long,
+        val location: String = "", val note: String? = null,
     ) : ExportState
+    data class BatchDone(val results: List<FileResult>, val elapsedMs: Long) : ExportState {
+        val saved get() = results.filter { it.ok }
+    }
     data class Failed(val message: String) : ExportState
     data object Cancelled : ExportState
 }
@@ -92,13 +121,18 @@ object ExportManager {
     private val _state = MutableStateFlow<ExportState>(ExportState.Idle)
     val state: StateFlow<ExportState> = _state.asStateFlow()
 
-    @Volatile internal var pending: ExportRequest? = null
+    @Volatile internal var pending: List<ExportRequest>? = null
+    @Volatile internal var batch = false
     @Volatile internal var cancelHook: (() -> Unit)? = null
 
-    fun start(context: Context, request: ExportRequest) {
-        if (_state.value is ExportState.Running) return
-        pending = request
-        _state.value = ExportState.Running(request.outputName, 0f, null, "Preparing")
+    fun start(context: Context, request: ExportRequest) = start(context, listOf(request), batch = false)
+
+    /** Exports the files one after another (they share the phone's video encoder and memory). */
+    fun start(context: Context, requests: List<ExportRequest>, batch: Boolean) {
+        if (_state.value is ExportState.Running || requests.isEmpty()) return
+        pending = requests
+        this.batch = batch
+        _state.value = ExportState.Running(requests[0].outputName, 0f, null, "Preparing", 0, requests.size)
         // A plain start is allowed because the user just tapped a button in the visible app. The
         // service then promotes itself to the foreground. Unlike startForegroundService(), a
         // refused promotion can't make Android kill the app; the export just carries on.
@@ -331,11 +365,12 @@ class ExportService : Service() {
             return START_NOT_STICKY
         }
         if (job?.isActive == true) return START_NOT_STICKY
-        val req = ExportManager.pending
-        if (req == null) { stopSelf(startId); return START_NOT_STICKY }
-        goForeground(req.outputName)
+        val reqs = ExportManager.pending
+        if (reqs.isNullOrEmpty()) { stopSelf(startId); return START_NOT_STICKY }
+        val batch = ExportManager.batch
+        goForeground(reqs[0].outputName)
         runCatching { acquireWakeLock() }
-        job = scope.launch { runExport(req) }
+        job = scope.launch { runJob(reqs, batch) }
         ExportManager.cancelHook = { job?.cancel() }
         return START_NOT_STICKY
     }
@@ -358,29 +393,67 @@ class ExportService : Service() {
 
     /** Android 15+: media processing may run 6 h per day. Stop cleanly instead of being killed. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        ExportManager.set(ExportState.Failed("Android paused long exports for today. Try again later or export a shorter clip."))
+        stopReason = "Stopped: Android's daily limit for long exports was reached. Try again later."
         job?.cancel()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
     }
 
-    private suspend fun runExport(req: ExportRequest) {
-        val fmt = req.settings.format.takeUnless { req.info.isAudioOnly } ?: OutputFormat.M4A
-        val tmp = File(cacheDir, "export_${System.currentTimeMillis()}.${fmt.ext}")
+    @Volatile private var stopReason: String? = null
+
+    private suspend fun runJob(reqs: List<ExportRequest>, batch: Boolean) {
         val t0 = SystemClock.elapsedRealtime()
-        val progress: (Float) -> Unit = { p ->
-            val el = (SystemClock.elapsedRealtime() - t0) / 1000f
-            val eta = if (p > 0.03f) ((el / p) - el).toLong().coerceAtLeast(0) else null
-            ExportManager.set(ExportState.Running(req.outputName, p.coerceIn(0f, 1f), eta, "Exporting"))
-            val now = SystemClock.elapsedRealtime()
-            if (foreground && now - lastNotify > 1000) {
-                lastNotify = now
-                runCatching {
-                    getSystemService(NotificationManager::class.java)
-                        .notify(NOTIF_ID, notification(req.outputName, (p * 100).toInt(), false))
+        // Overall progress is weighted by each file's length, so a long video counts for more.
+        val weights = reqs.map { max(1_000L, it.plan.durationMs).toDouble() }
+        val totalWeight = weights.sum()
+        val results = ArrayList<FileResult>()
+        var cancelled = false
+        try {
+            for ((i, req) in reqs.withIndex()) {
+                val done = weights.take(i).sum()
+                results += exportOne(req) { p ->
+                    val overall = ((done + weights[i] * p) / totalWeight).toFloat().coerceIn(0f, 1f)
+                    val el = (SystemClock.elapsedRealtime() - t0) / 1000f
+                    val eta = if (overall > 0.03f) ((el / overall) - el).toLong().coerceAtLeast(0) else null
+                    val stage = if (reqs.size > 1) "File ${i + 1} of ${reqs.size}" else "Exporting"
+                    ExportManager.set(ExportState.Running(req.outputName, overall, eta, stage, i, reqs.size))
+                    notifyProgress(req.outputName, overall, i, reqs.size)
                 }
             }
+        } catch (c: CancellationException) {
+            cancelled = true
+        } finally {
+            ExportManager.cancelHook = null
+            ExportManager.pending = null
+            releaseWakeLock()
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            foreground = false
+            stopSelf()
         }
+        val elapsed = SystemClock.elapsedRealtime() - t0
+        val reason = stopReason
+        val final: ExportState = if (batch) {
+            val rest = reqs.drop(results.size).map {
+                FileResult(it.info.name, null, null, null, "", it.info.sizeBytes, 0, error = reason ?: "Cancelled", sourceUri = it.info.uri)
+            }
+            ExportState.BatchDone(results + rest, elapsed)
+        } else {
+            val r = results.firstOrNull()
+            when {
+                reason != null -> ExportState.Failed(reason)
+                cancelled || r == null -> ExportState.Cancelled
+                r.ok -> ExportState.Done(
+                    r.uri!!, r.name!!, r.mime, r.inBytes, r.outBytes, elapsed, r.width, r.height, r.durationMs, r.location.orEmpty(), r.note,
+                )
+                else -> ExportState.Failed(r.error ?: "Export failed")
+            }
+        }
+        ExportManager.set(final)
+    }
+
+    /** Exports and saves one file. Failures are returned, so a batch carries on; cancelling stops everything. */
+    private suspend fun exportOne(req: ExportRequest, progress: (Float) -> Unit): FileResult {
+        val fmt = req.settings.format.takeUnless { req.info.isAudioOnly } ?: OutputFormat.M4A
+        val tmp = File(cacheDir, "export_${System.currentTimeMillis()}.${fmt.ext}")
         try {
             var width = req.plan.width
             var height = req.plan.height
@@ -391,28 +464,31 @@ class ExportService : Service() {
                     if (r.width > 0) { width = r.width; height = r.height }
                 }
             }
-            ExportManager.set(ExportState.Running(req.outputName, 1f, 0, "Saving"))
-            val uri = Library.save(this, tmp, req.outputName, fmt.mime)
-            ExportManager.set(
-                ExportState.Done(
-                    uri = uri, name = req.outputName, mime = fmt.mime, inBytes = req.info.sizeBytes,
-                    outBytes = tmp.length(), elapsedMs = SystemClock.elapsedRealtime() - t0,
-                    width = width, height = height, durationMs = req.plan.durationMs,
-                )
+            val saved = Saver.save(this, tmp, req.info, fmt.ext, fmt.mime, req.target)
+            return FileResult(
+                req.info.name, saved.name, saved.location, saved.uri, fmt.mime, req.info.sizeBytes, tmp.length(),
+                width, height, req.plan.durationMs, note = saved.note, sourceUri = req.info.uri,
             )
         } catch (c: CancellationException) {
-            ExportManager.set(ExportState.Cancelled)
+            throw c
         } catch (t: Throwable) {
-            CrashLog.record(this, "Export failed", t)
-            ExportManager.set(ExportState.Failed(t.message ?: "Export failed (${t.javaClass.simpleName})"))
+            CrashLog.record(this, "Export failed: ${req.info.name}", t)
+            return FileResult(
+                req.info.name, null, null, null, fmt.mime, req.info.sizeBytes, 0,
+                error = t.message ?: "Export failed (${t.javaClass.simpleName})", sourceUri = req.info.uri,
+            )
         } finally {
             tmp.delete()
-            ExportManager.cancelHook = null
-            ExportManager.pending = null
-            releaseWakeLock()
-            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-            foreground = false
-            stopSelf()
+        }
+    }
+
+    private fun notifyProgress(name: String, p: Float, index: Int, total: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (!foreground || now - lastNotify < 1000) return
+        lastNotify = now
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIF_ID, notification(name, (p * 100).toInt(), false, index, total))
         }
     }
 
@@ -420,7 +496,7 @@ class ExportService : Service() {
     private fun acquireWakeLock() {
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VidForge:export")
-            .apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) }
+            .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
     }
 
     private fun releaseWakeLock() {
@@ -438,7 +514,7 @@ class ExportService : Service() {
         }
     }
 
-    private fun notification(name: String, pct: Int, indeterminate: Boolean): Notification {
+    private fun notification(name: String, pct: Int, indeterminate: Boolean, index: Int = 0, total: Int = 1): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -449,7 +525,13 @@ class ExportService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(if (indeterminate) "Preparing export…" else "Exporting · $pct%")
+            .setContentTitle(
+                when {
+                    indeterminate -> "Preparing export…"
+                    total > 1 -> "Compressing ${index + 1} of $total · $pct%"
+                    else -> "Exporting · $pct%"
+                }
+            )
             .setContentText(name)
             .setProgress(100, pct, indeterminate)
             .setOngoing(true)

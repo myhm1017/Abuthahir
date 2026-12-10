@@ -9,6 +9,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Size
@@ -69,10 +70,12 @@ object MediaProbe {
                 val frames = key(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloatOrNull() ?: 0f
                 if (frames > 0 && dur > 0) fps = frames * 1000f / dur
             }
+            val where = Saver.originalFolder(context, uri)
             MediaInfo(
                 uri = uri.toString(), name = name, sizeBytes = size, durationMs = dur,
                 width = w, height = h, rotation = rot, fps = fps, bitrate = bitrate,
                 hasVideo = hasVideo && w > 0, hasAudio = hasAudio, videoMime = vMime, audioMime = aMime,
+                folder = where?.first, volume = where?.second,
             )
         } finally {
             runCatching { mmr.release() }
@@ -180,9 +183,10 @@ object Library {
                 if (!isImage) add(MediaStore.MediaColumns.DURATION)
             }.toTypedArray()
             runCatching {
+                // Without a storage permission MediaStore only returns files this app created,
+                // wherever they were saved (VidForge folders or next to the originals).
                 context.contentResolver.query(
-                    col, proj, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("%/$FOLDER/%"),
-                    "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+                    col, proj, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC",
                 )?.use { c ->
                     while (c.moveToNext()) {
                         val id = c.getLong(0)
@@ -198,15 +202,29 @@ object Library {
                 }
             }
         }
-        items.sortedByDescending { it.dateAdded }.take(limit)
+        for ((uri, mime) in Saver.rememberedFiles(context)) {
+            val row = runCatching {
+                context.contentResolver.query(
+                    uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                    null, null, null,
+                )?.use { c -> if (c.moveToFirst()) LibraryItem(uri, c.getString(0) ?: "file", c.getLong(1), c.getLong(2) / 1000, 0, mime) else null }
+            }.getOrNull()
+            if (row != null) items += row else Saver.forget(context, uri)
+        }
+        items.distinctBy { it.uri }.sortedByDescending { it.dateAdded }.take(limit)
     }
 
     suspend fun thumbnail(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         runCatching { context.contentResolver.loadThumbnail(uri, Size(240, 240), null) }.getOrNull()
+            ?: runCatching { Frames.frameAt(context, uri, 1_000, maxSide = 240) }.getOrNull()
     }
 
     suspend fun delete(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
-        runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+        runCatching {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                DocumentsContract.deleteDocument(context.contentResolver, uri).also { if (it) Saver.forget(context, uri) }
+            } else context.contentResolver.delete(uri, null, null) > 0
+        }.getOrDefault(false)
     }
 
     fun share(context: Context, uri: Uri, mime: String) {

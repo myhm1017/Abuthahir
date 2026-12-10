@@ -27,6 +27,13 @@ import com.vidforge.app.media.LibraryItem
 import com.vidforge.app.media.MediaInfo
 import com.vidforge.app.media.Planner
 import com.vidforge.app.media.VideoCodec
+import com.vidforge.app.media.Destination
+import com.vidforge.app.media.ExportSettings as Settings
+import com.vidforge.app.media.FileResult
+import com.vidforge.app.media.OutputFormat
+import com.vidforge.app.media.SaveTarget
+import com.vidforge.app.ui.batch.BatchScreen
+import com.vidforge.app.ui.batch.BatchUi
 import com.vidforge.app.ui.editor.EditorScreen
 import com.vidforge.app.ui.export.ExportOverlay
 import com.vidforge.app.ui.export.ExportSheetContent
@@ -107,23 +114,84 @@ class ScreenshotTest {
         Editor(EditState(endMs = 83_000, rotation = 90), Tool.ROTATE)
     }
 
-    @Test @Config(qualifiers = "w400dp-h1500dp-xhdpi")
+    @Test @Config(qualifiers = "w400dp-h1900dp-xhdpi")
     fun export_sheet() = shot("6_export_sheet") {
         val edit = EditState(startMs = 12_000, endMs = 58_000)
         val s = ExportSettings(shortSide = 1080)
         Box(Modifier.padding(top = 24.dp).clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(MaterialTheme.colorScheme.surface).padding(top = 22.dp)) {
-            ExportSheetContent(info, edit, s, Planner.plan(info, edit, s), setOf(VideoCodec.HEVC, VideoCodec.H264, VideoCodec.AV1), {}, {})
+            ExportSheetContent(
+                info, edit, s, Planner.plan(info, edit, s), setOf(VideoCodec.HEVC, VideoCodec.H264, VideoCodec.AV1), {}, {},
+                saveTarget = SaveTarget.Original,
+                destination = Destination("DCIM/Camera", "media:x", besideOriginal = true),
+                plannedName = "Beach_trip_4K (1).mp4",
+            )
         }
     }
 
     @Test fun exporting() = shot("7_exporting") {
-        ExportOverlay(ExportState.Running("Beach_trip_4K_vf101532.mp4", 0.63f, 41, "Exporting"), {}, {}, {}, {}, {})
+        ExportOverlay(ExportState.Running("Beach_trip_4K (1).mp4", 0.63f, 41, "File 2 of 3", 1, 3), {}, { _, _ -> }, { _, _ -> }, {}, {})
     }
 
     @Test fun done() = shot("8_done") {
         ExportOverlay(
-            ExportState.Done(Uri.parse("content://m/1"), "Beach_trip_4K_vf101532.mp4", "video/mp4", 248_000_000, 31_400_000, 64_000, 1920, 1080, 46_000),
-            {}, {}, {}, {}, {},
+            ExportState.Done(Uri.parse("content://m/1"), "Beach_trip_4K (1).mp4", "video/mp4", 248_000_000, 31_400_000, 64_000, 1920, 1080, 46_000, "DCIM/Camera"),
+            {}, { _, _ -> }, { _, _ -> }, {}, {},
+        )
+    }
+
+    private fun clip(n: Int, name: String, folder: String?, mb: Long, w: Int, h: Int, secs: Long) = info.copy(
+        uri = "content://demo/$n", name = name, sizeBytes = mb * 1_048_576, width = w, height = h, durationMs = secs * 1000,
+        bitrate = (mb * 8_388_608 / secs).toInt(), folder = folder,
+    )
+
+    private val batchItems by lazy {
+        listOf(
+            BatchItem(1, clip(1, "VID_20261208_101532.mp4", "DCIM/Camera", 412, 3840, 2160, 95), frame(0).asImageBitmap()),
+            BatchItem(2, clip(2, "VID_20261208_101532.mp4", "DCIM/Camera", 96, 1920, 1080, 40), frame(1).asImageBitmap()),
+            BatchItem(3, clip(3, "Screen_Recording.mp4", "Movies/Screen recordings", 180, 1080, 2340, 120), frame(3).asImageBitmap()),
+            BatchItem(4, clip(4, "WhatsApp Video 2026-12-01.mp4", null, 24, 848, 480, 61), frame(4).asImageBitmap()),
+        )
+    }
+
+    @Test @Config(qualifiers = "w400dp-h2300dp-xhdpi")
+    fun batch() = shot("10_batch") {
+        val s = Settings(format = OutputFormat.MP4, codec = VideoCodec.HEVC)
+        val dests = batchItems.map {
+            if (it.info.folder == null) Destination("Movies/VidForge", "app", note = "The gallery doesn't share which folder this video is in. To save next to the original, open it with Select video or Add from Files, or choose a folder.")
+            else Destination(it.info.folder!!, "m:" + it.info.folder, besideOriginal = true)
+        }
+        BatchScreen(
+            BatchUi(
+                items = batchItems,
+                names = listOf("VID_20261208_101532 (1).mp4", "VID_20261208_101532 (2).mp4", "Screen_Recording (1).mp4", "WhatsApp Video 2026-12-01.mp4"),
+                destinations = dests,
+                plans = batchItems.map { Planner.plan(it.info, EditState(0, it.info.durationMs), s) },
+                adding = 0, settings = s, codecs = setOf(VideoCodec.HEVC, VideoCodec.H264), target = SaveTarget.Original,
+            ),
+            {}, {}, {}, {}, {}, {}, {}, {}, {},
+        )
+    }
+
+    @Test fun batch_empty() = shot("11_batch_empty", dark = false) {
+        BatchScreen(BatchUi(emptyList(), emptyList(), emptyList(), emptyList(), 0, Settings(), setOf(VideoCodec.HEVC), SaveTarget.Original),
+            {}, {}, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test @Config(qualifiers = "w400dp-h1100dp-xhdpi")
+    fun batch_done() = shot("12_batch_done") {
+        ExportOverlay(
+            ExportState.BatchDone(
+                listOf(
+                    FileResult("VID_20261208_101532.mp4", "VID_20261208_101532 (1).mp4", "DCIM/Camera", Uri.parse("content://m/1"), "video/mp4", 432_000_000, 61_000_000),
+                    FileResult("VID_20261208_101532.mp4", "VID_20261208_101532 (2).mp4", "DCIM/Camera", Uri.parse("content://m/2"), "video/mp4", 100_000_000, 17_500_000),
+                    FileResult("Screen_Recording.mp4", "Screen_Recording (1).mp4", "Movies/Screen recordings", Uri.parse("content://m/3"), "video/mp4", 188_000_000, 22_000_000),
+                    FileResult("WhatsApp Video 2026-12-01.mp4", "WhatsApp Video 2026-12-01.mp4", "Movies/VidForge", Uri.parse("content://m/4"), "video/mp4", 25_000_000, 9_100_000,
+                        note = "The gallery doesn't share which folder this video is in, so it went here."),
+                    FileResult("broken.avi", null, null, null, "video/mp4", 3_000_000, 0, error = "This phone can't decode this video's format."),
+                ),
+                elapsedMs = 412_000,
+            ),
+            {}, { _, _ -> }, { _, _ -> }, {}, {},
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.vidforge.app.ui.home
 
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Canvas
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
@@ -108,6 +110,7 @@ fun HomeScreen(
     onShare: (LibraryItem) -> Unit,
     onDelete: (LibraryItem) -> Unit,
     loadThumb: suspend (Uri) -> Bitmap?,
+    onBatch: () -> Unit = {},
 ) {
     val bars = WindowInsets.systemBars.asPaddingValues()
     LazyColumn(
@@ -117,6 +120,7 @@ fun HomeScreen(
     ) {
         item { Header() }
         item { Spacer(Modifier.height(26.dp)); Hero(onPickVideo = { onPickVideo(null) }, onBrowseFiles = onBrowseFiles) }
+        item { Spacer(Modifier.height(12.dp)); BatchCard(onBatch) }
         item {
             Spacer(Modifier.height(30.dp))
             SectionLabel("Quick tools")
@@ -213,9 +217,9 @@ private fun Hero(onPickVideo: () -> Unit, onBrowseFiles: () -> Unit) {
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.PhotoLibrary, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Browse files (video or audio)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Pick from gallery", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -329,5 +333,21 @@ private fun PrivacyFooter() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
         )
+    }
+}
+
+@Composable
+private fun BatchCard(onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    AppCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).bouncyClick(onClick = onClick), padding = PaddingValues(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TintIcon(Icons.Rounded.VideoLibrary, cs.primary)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Batch compress", style = MaterialTheme.typography.titleMedium)
+                Text("Shrink many videos at once, saved next to the originals", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+        }
     }
 }

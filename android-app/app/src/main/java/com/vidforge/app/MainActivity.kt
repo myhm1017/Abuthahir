@@ -68,6 +68,8 @@ import com.vidforge.app.media.ExportManager
 import com.vidforge.app.media.ExportState
 import com.vidforge.app.media.Library
 import com.vidforge.app.media.Planner
+import com.vidforge.app.ui.batch.BatchScreen
+import com.vidforge.app.ui.batch.BatchUi
 import com.vidforge.app.ui.editor.EditorScreen
 import com.vidforge.app.ui.export.ExportOverlay
 import com.vidforge.app.ui.export.ExportSheetContent
@@ -91,6 +93,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND_MULTIPLE) {
+            val uris = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            if (!uris.isNullOrEmpty() && ExportManager.state.value !is ExportState.Running) vm.addToBatch(uris)
+            return
+        }
         val uri: Uri? = when (intent?.action) {
             Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
@@ -114,6 +122,10 @@ fun App(vm: AppViewModel) {
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.open(uri) else vm.pendingAction = null
     }
+    val pickManyFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.addToBatch(uris) }
+    val pickManyMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris -> vm.addToBatch(uris) }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> vm.onFolderPicked(tree) }
+    val chooseFolder = { runCatching { pickFolder.launch(null) }.onFailure { vm.message = "No folder picker on this phone" }; Unit }
 
     LaunchedEffect(vm.message) {
         vm.message?.let { snackbar.showSnackbar(it); vm.message = null }
@@ -135,17 +147,27 @@ fun App(vm: AppViewModel) {
             when (screen) {
                 Screen.HOME -> HomeScreen(
                     recent = vm.recent,
+                    // The Files picker tells us the video's folder, so the output can be saved next to it.
+                    // The gallery picker doesn't, so it's the secondary option.
                     onPickVideo = { action ->
                         vm.pendingAction = action
-                        pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        runCatching { pickFile.launch(arrayOf("video/*", "audio/*")) }
+                            .onFailure { pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
                     },
-                    onBrowseFiles = { vm.pendingAction = null; pickFile.launch(arrayOf("video/*", "audio/*")) },
+                    onBrowseFiles = { vm.pendingAction = null; pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                     onOpen = { Library.open(context, it.uri, it.mime) },
                     onShare = { Library.share(context, it.uri, it.mime) },
                     onDelete = { vm.delete(it) },
                     loadThumb = { Library.thumbnail(context, it) },
+                    onBatch = { vm.openBatch() },
                 )
-                Screen.EDITOR -> EditorRoute(vm)
+                Screen.EDITOR -> EditorRoute(vm, chooseFolder)
+                Screen.BATCH -> BatchRoute(
+                    vm,
+                    onAddFiles = { pickManyFiles.launch(arrayOf("video/*", "audio/*")) },
+                    onAddFromGallery = { pickManyMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                    onChooseFolder = chooseFolder,
+                )
             }
         }
 
@@ -164,8 +186,8 @@ fun App(vm: AppViewModel) {
             ExportOverlay(
                 state = exportState,
                 onCancel = { ExportManager.cancel() },
-                onOpen = { Library.open(context, it.uri, it.mime) },
-                onShare = { Library.share(context, it.uri, it.mime) },
+                onOpen = { uri, mime -> Library.open(context, uri, mime) },
+                onShare = { uri, mime -> Library.share(context, uri, mime) },
                 onBackToEditor = { vm.dismissExport() },
                 onHome = { vm.dismissExport(); vm.close() },
             )
@@ -183,7 +205,7 @@ fun App(vm: AppViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditorRoute(vm: AppViewModel) {
+private fun EditorRoute(vm: AppViewModel, onChooseFolder: () -> Unit) {
     val info = vm.media ?: return
     val player = vm.player
     val position = remember { mutableLongStateOf(0L) }
@@ -231,9 +253,45 @@ private fun EditorRoute(vm: AppViewModel) {
                 codecs = vm.codecs,
                 onSettings = { vm.updateSettings(it) },
                 onStart = { vm.startExport() },
+                saveTarget = vm.saveTarget,
+                destination = vm.destinationFor(info, vm.settings.format),
+                plannedName = vm.plannedName(info, vm.settings.format),
+                onSaveTarget = { vm.chooseSaveTarget(it) },
+                onChooseFolder = onChooseFolder,
             )
         }
     }
+}
+
+@Composable
+private fun BatchRoute(vm: AppViewModel, onAddFiles: () -> Unit, onAddFromGallery: () -> Unit, onChooseFolder: () -> Unit) {
+    BackHandler { vm.closeBatch() }
+    val items = vm.batch
+    // Recomputed only when the list, settings or destination change.
+    val ui = remember(items, vm.batchSettings, vm.saveTarget, vm.batchAdding, vm.codecs) {
+        BatchUi(
+            items = items,
+            names = vm.batchNames(),
+            destinations = vm.batchDestinations(),
+            plans = items.map { vm.batchPlan(it.info) },
+            adding = vm.batchAdding,
+            settings = vm.batchSettings,
+            codecs = vm.codecs,
+            target = vm.saveTarget,
+        )
+    }
+    BatchScreen(
+        ui = ui,
+        onBack = { vm.closeBatch() },
+        onAddFiles = onAddFiles,
+        onAddFromGallery = onAddFromGallery,
+        onRemove = { vm.removeFromBatch(it) },
+        onClear = { vm.clearBatch() },
+        onSettings = { vm.updateBatchSettings(it) },
+        onTarget = { vm.chooseSaveTarget(it) },
+        onChooseFolder = onChooseFolder,
+        onStart = { vm.startBatch() },
+    )
 }
 
 @Composable

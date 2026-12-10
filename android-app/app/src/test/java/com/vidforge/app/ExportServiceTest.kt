@@ -31,7 +31,8 @@ class ExportServiceTest {
         val edit = EditState(endMs = 3_000)
         val s = ExportSettings()
         ExportManager.set(ExportState.Idle)
-        ExportManager.pending = ExportRequest(info, edit, s, Planner.plan(info, edit, s), "clip_vf.mp4")
+        ExportManager.pending = listOf(ExportRequest(info, edit, s, Planner.plan(info, edit, s), "clip.mp4"))
+        ExportManager.batch = false
     }
 
     private fun startService() = Robolectric.buildService(ExportService::class.java, Intent(app, ExportService::class.java)).create()

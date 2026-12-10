@@ -31,6 +31,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -67,7 +71,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
 import com.vidforge.app.media.CompressionMode
+import com.vidforge.app.media.Destination
+import com.vidforge.app.media.FileResult
+import com.vidforge.app.media.SaveTarget
 import com.vidforge.app.media.EditState
 import com.vidforge.app.media.ExportPlan
 import com.vidforge.app.media.ExportSettings
@@ -91,6 +99,7 @@ import com.vidforge.app.ui.components.SoftButton
 import com.vidforge.app.ui.components.bouncyClick
 import com.vidforge.app.ui.theme.Cyan
 import com.vidforge.app.ui.theme.LocalExtra
+import com.vidforge.app.ui.theme.Amber
 import com.vidforge.app.ui.theme.Mint
 import com.vidforge.app.ui.theme.Rose
 import com.vidforge.app.ui.theme.Violet
@@ -109,6 +118,11 @@ fun ExportSheetContent(
     codecs: Set<VideoCodec>,
     onSettings: (ExportSettings) -> Unit,
     onStart: () -> Unit,
+    saveTarget: SaveTarget = SaveTarget.Original,
+    destination: Destination? = null,
+    plannedName: String = "",
+    onSaveTarget: (SaveTarget) -> Unit = {},
+    onChooseFolder: () -> Unit = {},
 ) {
     val formats = if (info.isAudioOnly) listOf(OutputFormat.M4A) else OutputFormat.entries.toList()
     val fmt = if (info.isAudioOnly) OutputFormat.M4A else settings.format
@@ -157,7 +171,7 @@ fun ExportSheetContent(
                         }
                         Spacer(Modifier.height(14.dp))
                         if (settings.mode == CompressionMode.QUALITY) QualityPicker(settings, onSettings)
-                        else TargetPicker(info, settings, onSettings)
+                        else TargetPicker(info.sizeBytes, settings, onSettings)
                     }
                     Column {
                         SectionLabel("Resolution") {
@@ -193,6 +207,9 @@ fun ExportSheetContent(
             }
         }
 
+        SaveToPicker(saveTarget, onSaveTarget, onChooseFolder) {
+            if (destination != null && plannedName.isNotEmpty()) DestinationLine("${destination.label}/$plannedName", destination.note)
+        }
         EstimateCard(info, settings.copy(format = fmt), plan, fast)
         GradientButton("Start export", Modifier.fillMaxWidth(), icon = Icons.Rounded.Bolt, onClick = onStart)
     }
@@ -209,6 +226,103 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, enabled
             }
             Spacer(Modifier.width(12.dp))
             Switch(checked, onChange, enabled = enabled, colors = SwitchDefaults.colors(checkedTrackColor = cs.primary, checkedThumbColor = Color.White))
+        }
+    }
+}
+
+@Composable
+internal fun CodecPicker(settings: ExportSettings, codecs: Set<VideoCodec>, onSettings: (ExportSettings) -> Unit) {
+    Column {
+        SectionLabel("Video codec")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            VideoCodec.entries.filter { it in codecs }.forEach { c ->
+                CodecCard(c, c == settings.codec, best = c == VideoCodec.HEVC) { onSettings(settings.copy(codec = c)) }
+            }
+        }
+    }
+}
+
+/** "Save to": next to the original (default), the VidForge folder, or a folder the user picks. */
+@Composable
+fun SaveToPicker(target: SaveTarget, onTarget: (SaveTarget) -> Unit, onChooseFolder: () -> Unit, footer: @Composable () -> Unit = {}) {
+    val cs = MaterialTheme.colorScheme
+    Column {
+        SectionLabel("Save to")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OptionCard("Original folder", "Same place as the original file", target is SaveTarget.Original, icon = Icons.Rounded.Folder) {
+                onTarget(SaveTarget.Original)
+            }
+            OptionCard("VidForge folder", "Movies, Music or Pictures › VidForge", target is SaveTarget.AppFolder, icon = Icons.Rounded.FolderSpecial) {
+                onTarget(SaveTarget.AppFolder)
+            }
+            val chosen = target as? SaveTarget.Folder
+            OptionCard(
+                if (chosen != null) chosen.label else "Choose a folder…",
+                if (chosen != null) "Tap to pick a different folder" else "Any folder on your phone or SD card",
+                chosen != null, icon = Icons.Rounded.CreateNewFolder, onClick = onChooseFolder,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Keeps the original file name. If that name is taken, it becomes name (1), name (2)… Nothing is ever overwritten.",
+            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+        )
+        footer()
+    }
+}
+
+/** Where a file will be saved, plus the reason if it can't go where the user asked. */
+@Composable
+internal fun DestinationLine(path: String, note: String?) {
+    val cs = MaterialTheme.colorScheme
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.Top) {
+        Icon(Icons.Rounded.Folder, null, tint = cs.primary, modifier = Modifier.size(16.dp).padding(top = 1.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(path, style = MaterialTheme.typography.labelMedium, color = cs.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    if (note != null) {
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.Rounded.Info, null, tint = Amber, modifier = Modifier.size(16.dp).padding(top = 1.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+internal fun OptionCard(
+    title: String, subtitle: String, selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null, badge: String? = null, onClick: () -> Unit,
+) {
+    val x = LocalExtra.current
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) cs.primary.copy(alpha = 0.10f) else x.subtle)
+            .border(1.5.dp, if (selected) cs.primary.copy(alpha = 0.7f) else Color.Transparent, RoundedCornerShape(18.dp))
+            .bouncyClick(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(20.dp).clip(CircleShape)
+                .background(if (selected) x.gradient else SolidColor(Color.Transparent))
+                .border(2.dp, if (selected) Color.Transparent else cs.outline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { if (selected) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(13.dp)) }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        if (icon != null) Icon(icon, null, tint = if (selected) cs.primary else cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        if (badge != null) {
+            Text(badge, style = MaterialTheme.typography.labelSmall, color = Mint,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Mint.copy(alpha = 0.14f)).padding(horizontal = 7.dp, vertical = 3.dp))
         }
     }
 }
@@ -246,7 +360,7 @@ private fun CodecCard(c: VideoCodec, selected: Boolean, best: Boolean, onClick: 
 }
 
 @Composable
-private fun QualityPicker(settings: ExportSettings, onSettings: (ExportSettings) -> Unit) {
+internal fun QualityPicker(settings: ExportSettings, onSettings: (ExportSettings) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val levels = Quality.entries
     var drag by remember(settings.quality) { mutableStateOf(levels.indexOf(settings.quality).toFloat()) }
@@ -276,7 +390,7 @@ private fun QualityPicker(settings: ExportSettings, onSettings: (ExportSettings)
 }
 
 @Composable
-private fun TargetPicker(info: MediaInfo, settings: ExportSettings, onSettings: (ExportSettings) -> Unit) {
+internal fun TargetPicker(sourceBytes: Long, settings: ExportSettings, onSettings: (ExportSettings) -> Unit, perFile: Boolean = false) {
     val x = LocalExtra.current
     val cs = MaterialTheme.colorScheme
     var text by remember(settings.targetMb) { mutableStateOf(settings.targetMb.let { if (it % 1f == 0f) it.toInt().toString() else it.toString() }) }
@@ -299,7 +413,7 @@ private fun TargetPicker(info: MediaInfo, settings: ExportSettings, onSettings: 
             )
             Text("MB", style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
         }
-        val mb = info.sizeBytes / 1048576f
+        val mb = if (perFile) 0f else sourceBytes / 1048576f
         val options = buildList {
             if (mb > 4) { add((mb * 0.5f).roundToInt().coerceAtLeast(1)); add((mb * 0.25f).roundToInt().coerceAtLeast(1)) }
             addAll(listOf(10, 25, 50, 100))
@@ -307,12 +421,12 @@ private fun TargetPicker(info: MediaInfo, settings: ExportSettings, onSettings: 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             options.take(5).forEach { o -> PillChip("$o MB", settings.targetMb.roundToInt() == o) { onSettings(settings.copy(targetMb = o.toFloat())) } }
         }
-        Text("The bitrate is calculated to land close to this size.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(if (perFile) "Each file aims for this size. Files already smaller are just compressed by quality." else "The bitrate is calculated to land close to this size.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun AudioPicker(settings: ExportSettings, onSettings: (ExportSettings) -> Unit) {
+internal fun AudioPicker(settings: ExportSettings, onSettings: (ExportSettings) -> Unit) {
     Column {
         SectionLabel("Audio quality")
         ChipRow(listOf(64, 96, 128, 192, 256), settings.audioKbps, { "$it kbps" }) { onSettings(settings.copy(audioKbps = it)) }
@@ -366,8 +480,8 @@ private fun EstimateCard(info: MediaInfo, settings: ExportSettings, plan: Export
 fun ExportOverlay(
     state: ExportState,
     onCancel: () -> Unit,
-    onOpen: (ExportState.Done) -> Unit,
-    onShare: (ExportState.Done) -> Unit,
+    onOpen: (Uri, String) -> Unit,
+    onShare: (Uri, String) -> Unit,
     onBackToEditor: () -> Unit,
     onHome: () -> Unit,
 ) {
@@ -382,7 +496,8 @@ fun ExportOverlay(
     ) {
         when (state) {
             is ExportState.Running -> Running(state, onCancel)
-            is ExportState.Done -> Done(state, onOpen, onShare, onBackToEditor, onHome)
+            is ExportState.Done -> Done(state, { onOpen(it.uri, it.mime) }, { onShare(it.uri, it.mime) }, onBackToEditor, onHome)
+            is ExportState.BatchDone -> BatchDone(state, onOpen, onBackToEditor, onHome)
             is ExportState.Failed -> Failed(state.message, onBackToEditor)
             else -> Unit
         }
@@ -438,12 +553,11 @@ private fun Done(s: ExportState.Done, onOpen: (ExportState.Done) -> Unit, onShar
         Spacer(Modifier.height(22.dp))
         Text("Saved!", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(4.dp))
-        val folder = when {
-            s.mime.startsWith("audio") -> "Music/VidForge"
-            s.mime.startsWith("image") -> "Pictures/VidForge"
-            else -> "Movies/VidForge"
+        Text("${s.location}/${s.name}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (s.note != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(s.note, style = MaterialTheme.typography.bodySmall, color = Amber, textAlign = TextAlign.Center)
         }
-        Text("$folder/${s.name}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(24.dp))
         AppCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -485,5 +599,80 @@ private fun Failed(message: String, onBack: () -> Unit) {
         Text(message, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center)
         Spacer(Modifier.height(28.dp))
         GradientButton("Back to editor", onClick = onBack)
+    }
+}
+
+@Composable
+private fun BatchDone(s: ExportState.BatchDone, onOpen: (Uri, String) -> Unit, onDone: () -> Unit, onHome: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val x = LocalExtra.current
+    val saved = s.saved
+    val inBytes = saved.sumOf { it.inBytes }
+    val outBytes = saved.sumOf { it.outBytes }
+    val failed = s.results.size - saved.size
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(88.dp).clip(CircleShape).background(if (saved.isNotEmpty()) x.gradient else SolidColor(Rose.copy(alpha = 0.14f))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(if (saved.isNotEmpty()) Icons.Rounded.Check else Icons.Rounded.ErrorOutline, null,
+                tint = if (saved.isNotEmpty()) Color.White else Rose, modifier = Modifier.size(46.dp))
+        }
+        Spacer(Modifier.height(18.dp))
+        Text(
+            when {
+                failed == 0 -> if (saved.size == 1) "1 file saved" else "All ${saved.size} files saved"
+                saved.isEmpty() -> "Nothing was saved"
+                else -> "${saved.size} of ${s.results.size} files saved"
+            },
+            style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text("Took ${formatTime(s.elapsedMs, false)}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        if (saved.isNotEmpty()) {
+            Spacer(Modifier.height(20.dp))
+            AppCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    KeyValue("Before", formatBytes(inBytes), Modifier.weight(1f))
+                    KeyValue("After", formatBytes(outBytes), Modifier.weight(1f))
+                    if (inBytes > 0) SavingsBadge(savingsPercent(inBytes, outBytes))
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            s.results.forEach { r -> ResultRow(r) { r.uri?.let { onOpen(it, r.mime) } } }
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GradientButton(if (failed > 0 && saved.isNotEmpty()) "Back to list" else "Done", Modifier.weight(1f), onClick = onDone)
+            SoftButton("Home", Modifier.weight(1f).height(56.dp), icon = Icons.Rounded.Home, onClick = onHome)
+        }
+        if (failed > 0) {
+            Spacer(Modifier.height(10.dp))
+            Text("Files that weren't saved stay in the list so you can try again.", style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+private fun ResultRow(r: FileResult, onOpen: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    AppCard(Modifier.fillMaxWidth().then(if (r.ok) Modifier.bouncyClick(onClick = onOpen) else Modifier), radius = 16.dp,
+        padding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 11.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (r.ok) Icons.Rounded.Check else Icons.Rounded.ErrorOutline, null, tint = if (r.ok) Mint else Rose, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(r.name ?: r.source, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (r.ok) "${r.location} · ${formatBytes(r.inBytes)} → ${formatBytes(r.outBytes)}" else r.error.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall, color = if (r.ok) cs.onSurfaceVariant else Rose, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                if (r.note != null) Text(r.note, style = MaterialTheme.typography.bodySmall, color = Amber, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            if (r.ok && r.inBytes > 0) { Spacer(Modifier.width(8.dp)); SavingsBadge(savingsPercent(r.inBytes, r.outBytes)) }
+        }
     }
 }

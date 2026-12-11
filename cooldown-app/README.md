@@ -39,15 +39,25 @@ Samsung, Xiaomi and some other phones: also set Cooldown's battery usage to *Unr
 system doesn't stop the blocking service.
 
 ## Tested on an Android 11 emulator
-- Locked app is covered by the lock page; Back goes to the home screen; unlocked apps open normally.
-- Uninstalling during an active lock works, removes the accessibility service and lets the locked app open.
+- A locked app is covered by the lock page; Back goes to the home screen; apps that aren't locked open normally.
+- A 150-second lock blocks during the timer and releases itself when it ends (the lock page switches
+  to "Open Contacts", and the app opens normally afterwards).
+- Moving the clock 3 hours forward by hand doesn't release a lock; the countdown stays correct.
+- Locks survive a reboot and an app update.
+- Tamper protection: Cooldown's accessibility on/off page is closed; App info stays usable;
+  "Force stop?" for Cooldown is closed automatically (twice in a row), while Force stop for other
+  apps works normally.
+- Uninstalling through App info → Uninstall during an active lock works: the app and all its data
+  are removed, the accessibility service is cleared, and the locked app opens normally.
 - Unit tests for the timer rules (expiry, clock changes, reboot): `./gradlew testReleaseUnitTest`.
 
 ## Limits (honest)
 Android doesn't let a normal app be completely impossible to bypass, and Cooldown deliberately
 keeps uninstall as an emergency exit. Booting into *Safe mode* or using a computer with `adb` also
 gets around it. Tamper protection recognises English system screens; on a phone set to another
-language it may not catch them. For stopping in-the-moment impulses (one more trade, a revenge
+language it may not catch them. If Cooldown is ever force-stopped, Android switches its
+accessibility service off: the home screen then shows "Blocking is OFF", and your locks resume as
+soon as you turn it back on. For stopping in-the-moment impulses (one more trade, a revenge
 trade) it works well.
 
 ## Build it yourself

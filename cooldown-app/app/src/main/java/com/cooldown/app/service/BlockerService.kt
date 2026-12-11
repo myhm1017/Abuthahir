@@ -56,33 +56,53 @@ class BlockerService : AccessibilityService() {
 
         // 2) Tamper protection: only Cooldown's own accessibility on/off page in Settings.
         if (!pkg.contains("settings")) return
-        if (!BlockStore.tamperGuard.value || !BlockStore.hasActiveBlocks()) return
+        if (!BlockStore.tamperGuard.value) return
         val now = SystemClock.uptimeMillis()
         if (isContentChange && now - lastGuardScanAt < 400) return
         lastGuardScanAt = now
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != pkg) return
-        if (showsServiceSwitch(root)) {
+        guardScan(pkg, event.text.map { it.toString() }, pageChanged = isStateChange)
+        // A new dialog is often reported before it becomes the active window: look again shortly.
+        if (isStateChange) handler.postDelayed({ guardScan(pkg, emptyList(), pageChanged = false) }, 600)
+    }
+
+    private fun guardScan(pkg: String, eventText: List<String>, pageChanged: Boolean) {
+        if (!BlockStore.tamperGuard.value || !BlockStore.hasActiveBlocks()) return
+        // Every window Settings has open (page + any dialog on top of it).
+        val roots = windows.mapNotNull { it.root }
+            .filter { it.packageName?.toString() == pkg }
+            .ifEmpty { listOfNotNull(rootInActiveWindow).filter { it.packageName?.toString() == pkg } }
+        if (roots.isEmpty()) return
+
+        if (roots.any { showsServiceSwitch(it) }) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             kick(pkg, BlockedActivity.forGuard(this))
             return
         }
-        // Force stop would disconnect this service. Only the "Force stop?" confirmation for
+
+        // Force stop would switch this service off. Only the "Force stop?" confirmation for
         // Cooldown is closed; the App info page itself, and its Uninstall button, stay usable.
-        val texts = root.findAccessibilityNodeInfosByText("Force stop").mapNotNull { it.text?.toString()?.trim() }
+        val texts = roots.flatMap { r ->
+            r.findAccessibilityNodeInfosByText("Force stop").mapNotNull { it.text?.toString()?.trim() }
+        } + eventText.map { it.trim() }
         val hasForceStopButton = texts.any { it.equals("Force stop", ignoreCase = true) }
         val hasForceStopDialog = texts.any { it.startsWith("Force stop", ignoreCase = true) && it.endsWith("?") }
-        if (hasForceStopButton) {
-            // An App info page: remember whether it is Cooldown's.
-            cooldownInfoOpen = root.findAccessibilityNodeInfosByText(appLabel)
+        // Remember whether the App info page underneath is Cooldown's. The title can be missing
+        // from a scan taken mid-redraw, so a "yes" sticks until a real page change says otherwise.
+        val showsCooldownTitle = roots.any { r ->
+            r.findAccessibilityNodeInfosByText(appLabel)
                 .any { it.text?.toString()?.trim().equals(appLabel, ignoreCase = true) }
-        } else if (hasForceStopDialog && cooldownInfoOpen) {
+        }
+        if (hasForceStopButton && showsCooldownTitle) {
+            cooldownInfoOpen = true
+        } else if (pageChanged && !hasForceStopDialog) {
+            cooldownInfoOpen = false
+        }
+        if (hasForceStopDialog && cooldownInfoOpen) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             Toast.makeText(this, "Force stop is disabled while apps are locked", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private var cooldownInfoOpen = false
 
     /**
      * Covers the app with the lock page. (Pressing Home first would make Android hold back
@@ -122,6 +142,13 @@ class BlockerService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     companion object {
+        /**
+         * Whether the App info page on screen is Cooldown's. Kept per process, not per service
+         * instance, because Android can reconnect the service (for example when another
+         * accessibility tool connects) between showing the page and its "Force stop?" dialog.
+         */
+        @Volatile private var cooldownInfoOpen = false
+
         fun isEnabled(context: Context): Boolean {
             val enabled = Settings.Secure.getString(
                 context.contentResolver,

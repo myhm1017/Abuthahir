@@ -131,6 +131,23 @@ fun HomeScreen(onAddLock: () -> Unit) {
                     },
                 )
             }
+            item { SafetyCard() }
+        }
+    }
+}
+
+@Composable
+private fun SafetyCard() {
+    CardBox {
+        Column {
+            Text("Emergency exit", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Uninstalling Cooldown always works, even during a lock, and instantly releases every app. " +
+                    "Cooldown changes nothing else on your phone, so everything goes back to normal.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextDim,
+            )
         }
     }
 }
@@ -176,6 +193,9 @@ fun AppIcon(packageName: String, size: Int = 44) {
 
 @Composable
 private fun BlockCard(block: Block, now: Long) {
+    // `now` changes every second, which re-runs this and keeps the countdown live.
+    val remaining = remember(now, block) { BlockStore.remaining(block) }
+    val progress = remember(now, block) { BlockStore.progress(block) }
     CardBox {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,13 +217,13 @@ private fun BlockCard(block: Block, now: Long) {
                 Column(Modifier.weight(1f)) {
                     Text(block.label, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text(
-                        "Unlocks ${formatEndTime(block.endAt)}",
+                        "Unlocks ${formatEndTime(now + remaining)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = Palette.TextDim,
                     )
                 }
                 Text(
-                    formatRemaining(block.endAt - now),
+                    formatRemaining(remaining),
                     color = Palette.Accent,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
@@ -211,7 +231,7 @@ private fun BlockCard(block: Block, now: Long) {
             }
             Spacer(Modifier.height(14.dp))
             LinearProgressIndicator(
-                progress = { block.progress(now) },
+                progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                 color = Palette.Accent,
                 trackColor = Palette.SurfaceHigh,
@@ -301,8 +321,9 @@ private fun GuardCard(enabled: Boolean, locked: Boolean, onChange: (Boolean) -> 
                 Text("Tamper protection", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (locked && enabled) "On while apps are locked. Cooldown's settings and uninstall screens are blocked."
-                    else "While apps are locked, block the screens that could switch off or uninstall Cooldown.",
+                    if (locked && enabled) "Active: the switch that turns Cooldown's blocking off is protected until your locks end."
+                    else "While apps are locked, protect the switch that turns Cooldown's blocking off. " +
+                        "Can only be turned off when nothing is locked.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.TextDim,
                 )

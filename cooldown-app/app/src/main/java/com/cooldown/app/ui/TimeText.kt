@@ -6,8 +6,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
-private val dayFmt = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())
+private val timeFmt get() = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
+private val dayFmt get() = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())
 
 /** "Today 9:00 PM", "Tomorrow 9:00 AM" or "Sat, 13 Dec · 9:00 AM". */
 fun formatEndTime(epochMs: Long): String {

@@ -68,7 +68,7 @@ private enum class Preset(val title: String) {
 
 private val zone: ZoneId get() = ZoneId.systemDefault()
 private fun LocalDateTime.toEpoch() = atZone(zone).toInstant().toEpochMilli()
-private val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
+private val timeFmt get() = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -232,7 +232,7 @@ fun DurationSheet(apps: List<AppEntry>, onDismiss: () -> Unit, onConfirm: (Long)
             text = {
                 Text(
                     "$names will be locked until ${formatEndTime(endAt)}.\n\n" +
-                        "This can't be undone. There is no unlock button — not even for you."
+                        "There is no unlock button. They open again automatically when the timer ends."
                 )
             },
             confirmButton = {

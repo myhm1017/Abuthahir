@@ -3,51 +3,45 @@ package com.cooldown.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.abs
 
-/** One locked app. It is released automatically once the clock passes [endAt]. */
+/**
+ * One locked app.
+ * [endAt] is the unlock time on the wall clock; [endElapsed] is the same moment on the
+ * uptime clock of the boot it was set in ([bootCount]). See [LockTiming].
+ */
 data class Block(
     val packageName: String,
     val label: String,
     val startAt: Long,
     val endAt: Long,
-) {
-    fun isActive(now: Long = System.currentTimeMillis()) = now < endAt
-    fun progress(now: Long = System.currentTimeMillis()): Float {
-        val total = (endAt - startAt).coerceAtLeast(1L)
-        return ((now - startAt).toFloat() / total).coerceIn(0f, 1f)
-    }
-}
+    val endElapsed: Long,
+    val bootCount: Int,
+)
 
 /**
- * Single source of truth for locks. It is shared by the UI and the accessibility
- * service, which run in the same process.
+ * Single source of truth for locks, shared by the UI and the blocking service (same process).
  *
- * Rules:
- *  - Locks can be added or extended, never shortened or removed by hand.
- *  - A lock ends on its own when its end time passes (expired locks are dropped).
- *  - Changing the phone's clock does not end a lock early: wall-clock jumps are
- *    detected against the monotonic clock and the end times move with them.
+ *  - Locks can be added or made longer, never shortened or removed by hand.
+ *  - A lock ends by itself as soon as its time is up; expired locks are deleted.
+ *  - Everything is stored inside the app only, so uninstalling Cooldown removes every lock.
  */
 object BlockStore {
     private const val PREFS = "cooldown"
     private const val KEY_BLOCKS = "blocks"
     private const val KEY_GUARD = "tamper_guard"
-    private const val KEY_LAST_WALL = "last_wall"
-    private const val KEY_LAST_ELAPSED = "last_elapsed"
 
-    /** Clock jumps smaller than this are ordinary network time corrections. */
-    private const val CLOCK_JUMP_THRESHOLD_MS = 30_000L
-
+    private lateinit var appContext: Context
     private lateinit var prefs: SharedPreferences
     private val lock = Any()
 
     private val _blocks = MutableStateFlow<List<Block>>(emptyList())
+    /** Locks that are still running. */
     val blocks: StateFlow<List<Block>> = _blocks.asStateFlow()
 
     private val _tamperGuard = MutableStateFlow(true)
@@ -56,25 +50,55 @@ object BlockStore {
     fun init(context: Context) {
         synchronized(lock) {
             if (::prefs.isInitialized) return
-            prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            appContext = context.applicationContext
+            prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             _blocks.value = read()
             _tamperGuard.value = prefs.getBoolean(KEY_GUARD, true)
-            if (!prefs.contains(KEY_LAST_WALL)) saveClockBaseline()
         }
         refresh()
     }
 
-    /** Corrects for clock changes and drops expired locks. Cheap: call it often. */
+    // --- time ----------------------------------------------------------------------
+
+    // A reboot always restarts this process, so the boot count is read once.
+    private val cachedBootCount: Int by lazy {
+        try {
+            Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT)
+        } catch (e: Exception) {
+            LockTiming.UNKNOWN_BOOT
+        }
+    }
+
+    private fun bootCount(): Int = cachedBootCount
+
+    private fun autoTime(): Boolean =
+        Settings.Global.getInt(appContext.contentResolver, Settings.Global.AUTO_TIME, 1) == 1
+
+    /** Milliseconds left on [block]; 0 means it is unlocked. */
+    fun remaining(block: Block): Long = LockTiming.remaining(
+        block,
+        wallNow = System.currentTimeMillis(),
+        elapsedNow = SystemClock.elapsedRealtime(),
+        bootCount = bootCount(),
+        autoTime = autoTime(),
+    )
+
+    /** When the lock ends, as a time of day for display. */
+    fun unlockTime(block: Block): Long = System.currentTimeMillis() + remaining(block)
+
+    fun progress(block: Block): Float {
+        val total = (block.endAt - block.startAt).coerceAtLeast(1L)
+        return (1f - remaining(block).toFloat() / total).coerceIn(0f, 1f)
+    }
+
+    // --- locks ---------------------------------------------------------------------
+
+    /** Deletes locks whose time is up. Cheap: called every second and on every app switch. */
     fun refresh() {
         synchronized(lock) {
-            var list = _blocks.value
-            val shift = consumeClockJump()
-            if (shift != 0L && list.isNotEmpty()) {
-                list = list.map { it.copy(startAt = it.startAt + shift, endAt = it.endAt + shift) }
-            }
-            val now = System.currentTimeMillis()
-            val active = list.filter { it.isActive(now) }
-            if (active != _blocks.value) {
+            val current = _blocks.value
+            val active = current.filter { remaining(it) > 0L }
+            if (active.size != current.size) {
                 _blocks.value = active
                 write(active)
             }
@@ -91,19 +115,26 @@ object BlockStore {
         return _blocks.value.isNotEmpty()
     }
 
-    /** Locks the apps until [endAt]. If an app is already locked longer, the longer lock wins. */
+    /** Locks the apps until [endAt]. If an app is already locked for longer, the longer lock stays. */
     fun lock(apps: List<Pair<String, String>>, endAt: Long) {
         synchronized(lock) {
-            val now = System.currentTimeMillis()
-            if (endAt <= now) return
+            val wallNow = System.currentTimeMillis()
+            val duration = endAt - wallNow
+            if (duration <= 0L) return
+            val elapsedNow = SystemClock.elapsedRealtime()
+            val boot = bootCount()
             val byPkg = _blocks.value.associateBy { it.packageName }.toMutableMap()
             for ((pkg, label) in apps) {
                 val existing = byPkg[pkg]
-                byPkg[pkg] = when {
-                    existing == null -> Block(pkg, label, now, endAt)
-                    existing.endAt >= endAt -> existing
-                    else -> existing.copy(endAt = endAt)
-                }
+                if (existing != null && remaining(existing) >= duration) continue
+                byPkg[pkg] = Block(
+                    packageName = pkg,
+                    label = label,
+                    startAt = existing?.startAt ?: wallNow,
+                    endAt = endAt,
+                    endElapsed = elapsedNow + duration,
+                    bootCount = boot,
+                )
             }
             val updated = byPkg.values.sortedBy { it.endAt }
             _blocks.value = updated
@@ -121,38 +152,7 @@ object BlockStore {
         }
     }
 
-    // --- clock-change detection -------------------------------------------------
-
-    /**
-     * Returns how far the wall clock moved relative to real elapsed time since the
-     * last check (positive = clock moved forward), and resets the baseline.
-     * After a reboot the monotonic clock restarts, so the baseline is just reset.
-     */
-    private fun consumeClockJump(): Long {
-        val wall = System.currentTimeMillis()
-        val elapsed = SystemClock.elapsedRealtime()
-        val lastWall = prefs.getLong(KEY_LAST_WALL, wall)
-        val lastElapsed = prefs.getLong(KEY_LAST_ELAPSED, elapsed)
-        if (elapsed < lastElapsed) { // rebooted
-            saveClockBaseline()
-            return 0L
-        }
-        val jump = (wall - lastWall) - (elapsed - lastElapsed)
-        // Only write the baseline back now and then to avoid constant disk writes.
-        if (abs(jump) >= CLOCK_JUMP_THRESHOLD_MS || elapsed - lastElapsed > 60_000L) {
-            saveClockBaseline()
-        }
-        return if (abs(jump) >= CLOCK_JUMP_THRESHOLD_MS) jump else 0L
-    }
-
-    private fun saveClockBaseline() {
-        prefs.edit()
-            .putLong(KEY_LAST_WALL, System.currentTimeMillis())
-            .putLong(KEY_LAST_ELAPSED, SystemClock.elapsedRealtime())
-            .apply()
-    }
-
-    // --- persistence ----------------------------------------------------------------
+    // --- storage -------------------------------------------------------------------
 
     private fun read(): List<Block> {
         val raw = prefs.getString(KEY_BLOCKS, null) ?: return emptyList()
@@ -160,9 +160,17 @@ object BlockStore {
             val arr = JSONArray(raw)
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
-                Block(o.getString("pkg"), o.getString("label"), o.getLong("start"), o.getLong("end"))
+                Block(
+                    packageName = o.getString("pkg"),
+                    label = o.getString("label"),
+                    startAt = o.getLong("start"),
+                    endAt = o.getLong("end"),
+                    endElapsed = o.optLong("endElapsed", 0L),
+                    bootCount = o.optInt("boot", LockTiming.UNKNOWN_BOOT),
+                )
             }
         } catch (e: Exception) {
+            // Unreadable data never keeps anything locked.
             emptyList()
         }
     }
@@ -176,9 +184,11 @@ object BlockStore {
                     .put("label", it.label)
                     .put("start", it.startAt)
                     .put("end", it.endAt)
+                    .put("endElapsed", it.endElapsed)
+                    .put("boot", it.bootCount)
             )
         }
-        // commit() rather than apply(): a lock must survive an immediate reboot.
+        // commit() rather than apply(): a new lock must survive an immediate reboot.
         prefs.edit().putString(KEY_BLOCKS, arr.toString()).commit()
     }
 }

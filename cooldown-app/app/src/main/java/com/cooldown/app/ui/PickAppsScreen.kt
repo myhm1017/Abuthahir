@@ -115,7 +115,7 @@ fun PickAppsScreen(onBack: () -> Unit, onLocked: () -> Unit) {
                 ) {
                     items(filtered, key = { it.packageName }) { app ->
                         val isSelected = app.packageName in selected
-                        val lockedUntil = lockedByPkg[app.packageName]?.endAt
+                        val lockedUntil = lockedByPkg[app.packageName]?.let { BlockStore.unlockTime(it) }
                         AppRow(app, isSelected, lockedUntil) {
                             if (isSelected) selected.remove(app.packageName) else selected.add(app.packageName)
                         }

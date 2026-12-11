@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Cooldown</string>
-    <string name="accessibility_description">Cooldown uses this service only to see which app is opened, so it can stop you from opening apps you have locked. It does not read, store or send anything you type or see.</string>
+    <!-- The first sentence doubles as the marker tamper protection looks for: keep them in sync. -->
+    <string name="accessibility_marker" translatable="false">Cooldown blocks the apps you lock</string>
+    <string name="accessibility_description">Cooldown blocks the apps you lock until their timer ends. It only checks which app is opened. It does not read, store or send anything you type or see. Uninstalling Cooldown removes every lock.</string>
 </resources>

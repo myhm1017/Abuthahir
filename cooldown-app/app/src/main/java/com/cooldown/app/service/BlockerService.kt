@@ -3,36 +3,39 @@ package com.cooldown.app.service
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import com.cooldown.app.BlockedActivity
 import com.cooldown.app.R
 import com.cooldown.app.data.BlockStore
 
 /**
- * Watches which app comes to the front. If it is locked, it sends the user home and
- * shows the lock screen. While anything is locked and tamper protection is on, it also
- * closes the system screens that could switch Cooldown off or uninstall it.
+ * Watches which app comes to the front. If that app is locked, it goes to the home
+ * screen and shows the lock page. Nothing else on the phone is changed, so once a lock
+ * ends — or Cooldown is uninstalled — every app opens normally again.
+ *
+ * Tamper protection (on by default) covers only the page that switches this service off
+ * and the "Force stop?" confirmation for Cooldown. Uninstalling Cooldown is never
+ * blocked: it is the emergency exit.
  */
 class BlockerService : AccessibilityService() {
 
     private var lastKickPkg: String? = null
     private var lastKickAt = 0L
     private var lastGuardScanAt = 0L
-    private var launcherPkg: String? = null
+    private lateinit var guardMarkers: List<String>
     private lateinit var appLabel: String
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         BlockStore.init(this)
         appLabel = getString(R.string.app_name)
-        launcherPkg = packageManager
-            .resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo?.packageName
+        guardMarkers = listOf(
+            getString(R.string.accessibility_marker),            // our description text
+            "Use " + getString(R.string.app_name),              // the on/off switch label
+        )
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -43,67 +46,77 @@ class BlockerService : AccessibilityService() {
         val isContentChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         if (!isStateChange && !isContentChange) return
 
-        // 1) Locked app in front -> kick it out.
-        val block = BlockStore.activeBlockFor(pkg)
-        if (block != null) {
-            // Content changes also arrive from background windows; only act on the front one.
+        // 1) A locked app came to the front: send it away.
+        if (BlockStore.activeBlockFor(pkg) != null) {
+            // Content changes also come from windows in the background; act only on the front one.
             if (isContentChange && rootInActiveWindow?.packageName?.toString() != pkg) return
-            kick(pkg) {
-                BlockedActivity.intent(this, BlockedActivity.MODE_APP, block.label, block.endAt)
-            }
+            kick(pkg, BlockedActivity.forApp(this, pkg))
             return
         }
 
-        // 2) Tamper protection: block the screens that could disable or remove Cooldown.
+        // 2) Tamper protection: only Cooldown's own accessibility on/off page in Settings.
+        if (!pkg.contains("settings")) return
         if (!BlockStore.tamperGuard.value || !BlockStore.hasActiveBlocks()) return
-        if (!isTamperCandidate(pkg)) return
         val now = SystemClock.uptimeMillis()
         if (isContentChange && now - lastGuardScanAt < 400) return
         lastGuardScanAt = now
-
-        if (showsCooldownControls(pkg, event)) {
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != pkg) return
+        if (showsServiceSwitch(root)) {
             performGlobalAction(GLOBAL_ACTION_BACK)
-            val endAt = BlockStore.blocks.value.maxOfOrNull { it.endAt } ?: return
-            kick(pkg) {
-                BlockedActivity.intent(this, BlockedActivity.MODE_GUARD, appLabel, endAt)
-            }
+            kick(pkg, BlockedActivity.forGuard(this))
+            return
+        }
+        // Force stop would disconnect this service. Only the "Force stop?" confirmation for
+        // Cooldown is closed; the App info page itself, and its Uninstall button, stay usable.
+        val texts = root.findAccessibilityNodeInfosByText("Force stop").mapNotNull { it.text?.toString()?.trim() }
+        val hasForceStopButton = texts.any { it.equals("Force stop", ignoreCase = true) }
+        val hasForceStopDialog = texts.any { it.startsWith("Force stop", ignoreCase = true) && it.endsWith("?") }
+        if (hasForceStopButton) {
+            // An App info page: remember whether it is Cooldown's.
+            cooldownInfoOpen = root.findAccessibilityNodeInfosByText(appLabel)
+                .any { it.text?.toString()?.trim().equals(appLabel, ignoreCase = true) }
+        } else if (hasForceStopDialog && cooldownInfoOpen) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            Toast.makeText(this, "Force stop is disabled while apps are locked", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun kick(pkg: String, screen: () -> Intent) {
+    private var cooldownInfoOpen = false
+
+    /**
+     * Covers the app with the lock page. (Pressing Home first would make Android hold back
+     * the lock page for ~5 seconds.) If the app is somehow still in front shortly after,
+     * fall back to pressing Home so it can never be used.
+     */
+    private fun kick(pkg: String, screen: android.content.Intent) {
         val now = SystemClock.uptimeMillis()
         if (pkg == lastKickPkg && now - lastKickAt < 1500) return
         lastKickPkg = pkg
         lastKickAt = now
-        performGlobalAction(GLOBAL_ACTION_HOME)
-        startActivity(screen())
+        try {
+            startActivity(screen)
+        } catch (e: Exception) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return
+        }
+        handler.postDelayed({
+            if (rootInActiveWindow?.packageName?.toString() == pkg) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        }, 2000)
     }
 
-    private fun isTamperCandidate(pkg: String): Boolean =
-        pkg.contains("settings") ||
-            pkg.contains("packageinstaller") ||
-            pkg.contains("permissioncontroller") ||
-            pkg == launcherPkg
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
-    /**
-     * Settings / installer screens: any item labelled exactly "Cooldown" (app info,
-     * accessibility list, uninstall dialog). Launchers: an uninstall prompt naming Cooldown.
-     */
-    private fun showsCooldownControls(pkg: String, event: AccessibilityEvent): Boolean {
-        val isLauncher = pkg == launcherPkg
-        fun matches(text: CharSequence?): Boolean {
-            val t = text?.toString()?.trim() ?: return false
-            return if (isLauncher) {
-                t.contains(appLabel, ignoreCase = true) && t.contains("uninstall", ignoreCase = true)
-            } else {
-                t.equals(appLabel, ignoreCase = true)
+    private fun showsServiceSwitch(root: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+        return guardMarkers.any { marker ->
+            root.findAccessibilityNodeInfosByText(marker).any { node ->
+                val t = node.text?.toString() ?: return@any false
+                if (marker.startsWith("Use ")) t.equals(marker, ignoreCase = true)
+                else t.contains(marker, ignoreCase = true)
             }
         }
-        if (event.text.any { matches(it) }) return true
-        val root = rootInActiveWindow ?: return false
-        if (root.packageName?.toString() != pkg) return false
-        val hits: List<AccessibilityNodeInfo> = root.findAccessibilityNodeInfosByText(appLabel)
-        return hits.any { matches(it.text) || matches(it.contentDescription) }
     }
 
     override fun onInterrupt() = Unit
@@ -115,9 +128,7 @@ class BlockerService : AccessibilityService() {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             ) ?: return false
             val me = ComponentName(context, BlockerService::class.java)
-            return enabled.split(':').any {
-                ComponentName.unflattenFromString(it) == me
-            }
+            return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
         }
     }
 }

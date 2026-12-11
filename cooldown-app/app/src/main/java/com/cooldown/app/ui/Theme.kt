@@ -1,9 +1,11 @@
 package com.cooldown.app.ui
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,5 +58,8 @@ private val type = Typography(
 
 @Composable
 fun CooldownTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = type, content = content)
+    MaterialTheme(colorScheme = scheme, typography = type) {
+        // Light text by default everywhere, including screens without a Surface behind them.
+        CompositionLocalProvider(LocalContentColor provides Palette.Text, content = content)
+    }
 }

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Cooldown</string>
+    <string name="accessibility_description">Cooldown uses this service only to see which app is opened, so it can stop you from opening apps you have locked. It does not read, store or send anything you type or see.</string>
+</resources>
